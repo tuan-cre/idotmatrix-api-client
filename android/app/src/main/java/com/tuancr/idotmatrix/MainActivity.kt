@@ -353,7 +353,11 @@ class MainActivity : Activity() {
         }
         page.addView(deviceList)
         button(page, "Connect to selected") {
-            val pos = deviceList.selectedItemPosition
+            // checkedItemPosition, not selectedItemPosition: in touch mode the
+            // "selected" position stays INVALID_POSITION even when a row is tapped
+            // and checked in CHOICE_MODE_SINGLE — that was the "pick a display"
+            // bug reported after picking one.
+            val pos = deviceList.checkedItemPosition
             val device = deviceObjects.getOrNull(pos) ?: deviceObjects.singleOrNull()
             if (device == null) {
                 setStatus("No display selected — tap Scan, then tap your panel in the list (tapping it connects directly).")
@@ -946,7 +950,7 @@ class MainActivity : Activity() {
         label(page, "Destination for the downloaded animation")
         val cloudSlotSpinner = spinner(page, listOf("Show now") + (0..11).map { "Store in slot $it" }, 0)
         button(page, "Download selected & send to panel") {
-            val item = cloudItems.getOrNull(cloudList.selectedItemPosition)
+            val item = cloudItems.getOrNull(cloudList.checkedItemPosition)
             if (item == null) {
                 setStatus("Fetch the cloud list and pick an animation first.")
                 return@button
