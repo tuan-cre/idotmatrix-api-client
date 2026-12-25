@@ -14,10 +14,16 @@ APKs to the workflow run; pushing a `v*` tag creates a GitHub Release with the
 APK attached for sideloading. If the signing secrets described in the workflow
 are not set, the debug-signed (installable) APK is published.
 
-The UI follows the stock app's structure (from its store screenshots and
-manual): dark navy/violet theme, room-hero device card and 3x3 quick-action
-grid on Home, five bottom tabs (Home, Model, Cloud, Rhythm, Settings), and
-editor screens (Graffiti, Animation, Text, Picture) opened from the grid.
+Since v0.5.0 the UI is an original winter-Minecraft design (inspired by
+minellion.io and Minecraft menus; all pixel art is drawn procedurally in code,
+no Mojang assets): Silkscreen pixel font, beveled stone panels with snow caps,
+drifting snow overlay (Settings → Winter Snow: Auto/Always/Off), a hotbar
+bottom bar, Minecraft-tooltip dialogs, a framed LED preview, and always-visible
+status + upload progress with Cancel. The five tabs remain Home / Model /
+Cloud / Rhythm / Settings; editors (Graffiti, Animation, Text, Picture) and
+tools (Clock & Timers, Color & Effects, Alarms, Device Slots) open as
+full-screen sub-screens. Screens are built lazily once and only shown/hidden;
+all decoding/conversion/network work runs off the main thread.
 
 ## Implemented (stock-app parity skeleton)
 
@@ -70,6 +76,9 @@ editor screens (Graffiti, Animation, Text, Picture) opened from the grid.
 - `ColorCorrection.kt` — the balancing transform (port of
   `idotmatrix/util/color_correction.py`)
 - `ImageConverter.kt` — scale/flatten/balance/encode, `TextRenderer.kt` —
-  text cell packing, `DrawingView.kt` — the graffiti canvas, `MainActivity.kt` — UI
+  text cell packing, `DrawingView.kt` — the graffiti canvas, `MainActivity.kt` — UI shell + screens
+- `PixelTheme.kt` / `PixelDrawable.kt` / `PixelWidgets.kt` / `PixelIcons.kt` —
+  the winter pixel UI kit (theme, beveled snow-cap drawables, widgets, 16x16 icons),
+  `SnowOverlayView.kt` — drifting snow, `PanelPreviewView.kt` — the framed LED preview
 - `GifCodec.kt` — GIF decode/composite, median-cut palette + GIF/LZW encode,
   `CloudGallery.kt` — the vendor gallery client (AES/MD5 signing, rate limited)

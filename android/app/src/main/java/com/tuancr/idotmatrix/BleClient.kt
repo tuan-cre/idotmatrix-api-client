@@ -607,13 +607,27 @@ class BleClient(private val context: Context) {
      *
      * @return true when the device confirmed the upload is complete.
      */
+    /** Set from any thread (the Cancel button) to stop [sendUploadPackets] between packets. */
+    @Volatile
+    var uploadCancelled: Boolean = false
+        private set
+
+    fun cancelUpload() {
+        uploadCancelled = true
+    }
+
     fun sendUploadPackets(
         chunks: List<List<ByteArray>>,
         onProgress: ((done: Int, total: Int) -> Unit)? = null,
     ): Boolean {
         check(isConnected) { "Not connected" }
+        uploadCancelled = false
         chunks.forEachIndexed { index, packets ->
             for (packet in packets) {
+                if (uploadCancelled) {
+                    postStatus("Upload cancelled.")
+                    return false
+                }
                 if (!writePacket(packet)) {
                     postStatus("Upload failed while writing (chunk ${index + 1}/${chunks.size})")
                     return false

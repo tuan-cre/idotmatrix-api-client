@@ -54,13 +54,18 @@ class DrawingView(context: Context, val gridWidth: Int = 32, val gridHeight: Int
         if (cell <= 0f) return
         val ox = offsetX(cell)
         val oy = offsetY(cell)
-        canvas.drawColor(Color.BLACK)
+        canvas.drawColor(Color.rgb(10, 10, 14))
+        val gap = (cell * 0.08f).coerceAtLeast(0.6f)
         for (x in 0 until gridWidth) {
             for (y in 0 until gridHeight) {
                 val color = cells[x][y]
                 if (color != Color.BLACK) {
                     fillPaint.color = color
-                    canvas.drawRect(ox + x * cell, oy + y * cell, ox + (x + 1) * cell, oy + (y + 1) * cell, fillPaint)
+                    canvas.drawRect(
+                        ox + x * cell + gap, oy + y * cell + gap,
+                        ox + (x + 1) * cell - gap, oy + (y + 1) * cell - gap,
+                        fillPaint,
+                    )
                 }
             }
         }
