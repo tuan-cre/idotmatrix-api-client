@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Cloud gallery (vendor server). Without this the cloud tab cannot work at all. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
     <!-- BLE permissions.
          Android 12+ (API 31+) splits Bluetooth into SCAN/CONNECT runtime permissions;
          older versions need the location permission for scanning. -->

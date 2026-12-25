@@ -28,9 +28,14 @@ editor screens (Graffiti, Animation, Text, Picture) opened from the grid.
 - Clock styles (with date / 24h flags), countdown, chronograph, scoreboard
 - Fullscreen color, the 7 effects
 - Scrolling text (modes, speed, color modes, 8x16 / 16x32 character cells)
-- Music: device-microphone scenes, single phone-mic rhythm frames, and a
-  live loop that measures the phone microphone every ~60 ms and forwards
-  the loudness (1-7) to the panel
+- Music: device-microphone scenes, single phone-mic rhythm frames, a music
+  player (pick a file, play/pause/seek with progress, like the stock Rhythm
+  page) and a live loop that measures the phone microphone every ~60 ms and
+  forwards the loudness (1-7) to the panel; pressing Play starts the loop
+- My material library: pictures/GIFs picked from the file picker, downloaded
+  from the cloud, and drawings saved from the editor are remembered in the
+  app's own folder (no storage permission needed) and can be reused or
+  deleted there; music files are remembered in its `audio` subfolder
 - Pictures: fit/fill/stretch, pixel-art scaling, raw-RGB or PNG upload,
   "show now" or store into the 12 device slots; slot clearing
 - GIF animations: decoded and recomposited by the app's own GIF codec,

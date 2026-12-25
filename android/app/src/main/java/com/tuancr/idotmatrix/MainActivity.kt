@@ -12,10 +12,15 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -34,6 +39,8 @@ import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
@@ -75,6 +82,17 @@ class MainActivity : Activity() {
     private var previewBitmap: Bitmap? = null
     private var gifSourceBytes: ByteArray? = null
     private var gifFrameCount: Int = 0
+
+    private lateinit var libraryListView: ListView
+    private var libraryItems: List<File> = emptyList()
+
+    private var mediaPlayer: MediaPlayer? = null
+    private val playerHandler = Handler(Looper.getMainLooper())
+    private var playerProgressRunnable: Runnable? = null
+    private var playerTrackTitleView: TextView? = null
+    private var playerTimeView: TextView? = null
+    private var playerSeekBar: SeekBar? = null
+    private var playerPlayButton: Button? = null
 
     private var micRecord: AudioRecord? = null
 
@@ -325,9 +343,25 @@ class MainActivity : Activity() {
         }
         rhythmPage.addView(rhythmPreview)
 
-        // ---- connection ----
+        // ---- connection (one card: Scan | Disconnect, device list, panel size) ----
         section(page, "Connection")
-        button(page, "Scan for displays") {
+        val connectionCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBackground(16, COLOR_CARD)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        }
+        page.addView(connectionCard)
+        val scanRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        connectionCard.addView(scanRow)
+        button(scanRow, "Scan for displays", weight = 1f) {
             when {
                 !ble.isBluetoothAvailable -> setStatus("Bluetooth LE is not available on this device.")
                 !ble.isBluetoothEnabled -> setStatus("Bluetooth is off — turn it on, then scan again.")
@@ -340,9 +374,15 @@ class MainActivity : Activity() {
                 }
             }
         }
+        button(scanRow, "Disconnect", weight = 1f) {
+            ble.disconnect()
+            setStatus("Disconnected.")
+        }
         deviceList = ListView(this).apply {
             choiceMode = ListView.CHOICE_MODE_SINGLE
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(120))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(120)
+            ).apply { topMargin = dp(8) }
             // Tapping a row selects AND connects — one step, like the stock app.
             setOnItemClickListener { _, _, position, _ ->
                 deviceObjects.getOrNull(position)?.let { device ->
@@ -351,24 +391,12 @@ class MainActivity : Activity() {
                 }
             }
         }
-        page.addView(deviceList)
-        button(page, "Connect to selected") {
-            // checkedItemPosition, not selectedItemPosition: in touch mode the
-            // "selected" position stays INVALID_POSITION even when a row is tapped
-            // and checked in CHOICE_MODE_SINGLE — that was the "pick a display"
-            // bug reported after picking one.
-            val pos = deviceList.checkedItemPosition
-            val device = deviceObjects.getOrNull(pos) ?: deviceObjects.singleOrNull()
-            if (device == null) {
-                setStatus("No display selected — tap Scan, then tap your panel in the list (tapping it connects directly).")
-            } else {
-                ble.connect(device)
-            }
-        }
-        button(page, "Disconnect") {
-            ble.disconnect()
-            setStatus("Disconnected.")
-        }
+        connectionCard.addView(deviceList)
+        label(connectionCard, "Tap a display to connect. Panel size (auto uses the device reply):")
+        panelSpinner = spinner(connectionCard, listOf("Auto (from device)", "32x32", "64x64", "16x16", "24x48 (48 wide x 24 high)"), 1)
+
+        // Time sync / device info belongs with the other device settings (stock Settings page).
+        page = settingsPage
         button(page, "Sync time & read device info") {
             ble.io {
                 if (!ble.isConnected) {
@@ -383,8 +411,7 @@ class MainActivity : Activity() {
                 runOnUiThread { refreshPreview() }
             }
         }
-        label(page, "Panel size (auto uses the device reply; first target is 32x32)")
-        panelSpinner = spinner(page, listOf("Auto (from device)", "32x32", "64x64", "16x16", "24x48 (48 wide x 24 high)"), 1)
+        page = homePage
         panelSpinner.setOnItemSelectedListener(object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>, view: View?, position: Int, id: Long) {
                 refreshPreview()
@@ -468,8 +495,7 @@ class MainActivity : Activity() {
         addSlider(page, "brightness", "Brightness % (5–100)", 5, 100, 80, percent = true, onStop = { v ->
             sendCommandUi(Protocol.brightnessCommand(v), "Brightness $v% sent.")
         })
-        button(page, "Turn screen ON") { sendCommandUi(Protocol.screenOnOffCommand(true), "Screen on.") }
-        button(page, "Turn screen OFF") { sendCommandUi(Protocol.screenOnOffCommand(false), "Screen off.") }
+        label(page, "Power on/off is the toggle on the Home hero card.")
         var flipped = false
         button(page, "Flip screen 180°") {
             flipped = !flipped
@@ -585,21 +611,39 @@ class MainActivity : Activity() {
                 "Countdown started."
             )
         }
-        button(page, "Pause countdown") {
+        val countdownRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        page.addView(countdownRow)
+        button(countdownRow, "Pause", weight = 1f) {
             sendCommandUi(Protocol.countdownCommand(2, lastCountdownMinutes, lastCountdownSeconds), "Countdown paused.")
         }
-        button(page, "Resume countdown") {
+        button(countdownRow, "Resume", weight = 1f) {
             sendCommandUi(Protocol.countdownCommand(3, lastCountdownMinutes, lastCountdownSeconds), "Countdown resumed.")
         }
-        button(page, "Stop countdown") {
+        button(countdownRow, "Stop", weight = 1f) {
             lastCountdownMinutes = 0; lastCountdownSeconds = 0
             sendCommandUi(Protocol.countdownCommand(0, 0, 0), "Countdown stopped.")
         }
 
         section(page, "Chronograph (stopwatch)")
         val chronoModes = listOf(0 to "Reset", 1 to "Start", 2 to "Pause", 3 to "Resume")
-        for ((mode, name) in chronoModes) {
-            button(page, name) { sendCommandUi(Protocol.chronographCommand(mode), "Chronograph: ${name.lowercase()}.") }
+        for (pair in chronoModes.chunked(2)) {
+            val chronoRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+            page.addView(chronoRow)
+            for ((mode, name) in pair) {
+                button(chronoRow, name, weight = 1f) {
+                    sendCommandUi(Protocol.chronographCommand(mode), "Chronograph: ${name.lowercase()}.")
+                }
+            }
         }
 
         section(page, "Scoreboard")
@@ -667,6 +711,58 @@ class MainActivity : Activity() {
         // ---- music ----
         page = rhythmPage
         section(page, "Music rhythm")
+        // Music player like the stock Rhythm page: play a track on this phone and
+        // the panel syncs to it via the live microphone loop below.
+        playerTrackTitleView = TextView(this).apply {
+            text = "No track chosen"
+            textSize = 16f
+            setTypeface(Typeface.DEFAULT_BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(0, dp(4), 0, dp(2))
+        }
+        page.addView(playerTrackTitleView)
+        playerTimeView = TextView(this).apply {
+            text = "00:00 / 00:00"
+            textSize = 13f
+            setTextColor(COLOR_TEXT_SECONDARY)
+        }
+        page.addView(playerTimeView)
+        playerSeekBar = SeekBar(this).apply {
+            progressTintList = ColorStateList.valueOf(COLOR_ACCENT)
+            thumbTintList = ColorStateList.valueOf(COLOR_ACCENT_LIGHT)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {}
+                override fun onStartTrackingTouch(sb: SeekBar) {}
+                override fun onStopTrackingTouch(sb: SeekBar) {
+                    try {
+                        mediaPlayer?.seekTo(sb.progress)
+                    } catch (_: Exception) {
+                    }
+                    updatePlayerTimeText()
+                }
+            })
+        }
+        page.addView(playerSeekBar)
+        val playerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        page.addView(playerRow)
+        playerPlayButton = button(playerRow, "Play", weight = 1f) { togglePlayPause() }
+        button(playerRow, "Stop", weight = 1f) { stopPlayer() }
+        button(page, "Choose a music file") {
+            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "audio/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+            }
+            startActivityForResult(Intent.createChooser(intent, "Choose a music file"), REQUEST_AUDIO)
+        }
+        label(page, "Pressing Play also starts the live mic rhythm below when connected, so the panel moves with the music. The track is remembered in My material (audio folder) from the file picker.")
         label(page, "Device microphone scene (the panel reacts to sound on its own; show the clock to leave this mode)")
         addSlider(page, "mic_scene", "Scene (1–4 in the stock app)", 1, 4, 1)
         addSlider(page, "mic_sens", "Sensitivity %", 0, 100, 50, percent = true)
@@ -681,8 +777,15 @@ class MainActivity : Activity() {
             sendCommandUi(Protocol.imageRhythmCommand(sliderValue("rhythm_level")), "Rhythm frame sent.")
         }
         label(page, "Live: the phone microphone measures loudness about every 60 ms (like the stock app) and sends it to the panel. Frames are dropped while a send is still in flight, so it cannot flood the BLE link.")
-        button(page, "Start live phone mic rhythm") { startMicRhythm() }
-        button(page, "Stop phone mic rhythm") { stopMicRhythm() }
+        val micRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        page.addView(micRow)
+        button(micRow, "Start live mic rhythm", weight = 1f) { startMicRhythm() }
+        button(micRow, "Stop", weight = 1f) { stopMicRhythm() }
 
         // ---- GIF animation ----
         page = gifEditor
@@ -761,8 +864,17 @@ class MainActivity : Activity() {
         addSlider(page, "alarm_min", "Minute", 0, 59, 30)
         label(page, "Repeat on (none = once):")
         val weekdayChecks = mutableListOf<CheckBox>()
-        for ((_, dayName) in listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday").withIndex()) {
-            weekdayChecks.add(checkbox(page, dayName, false))
+        for (rowNames in listOf(listOf("Mon", "Tue", "Wed", "Thu"), listOf("Fri", "Sat", "Sun"))) {
+            val weekdayRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+            page.addView(weekdayRow)
+            for (dayName in rowNames) {
+                weekdayChecks.add(checkbox(weekdayRow, dayName, false))
+            }
         }
         val ringDurations = listOf(10, 30, 60, 300, 900)
         label(page, "Ring duration")
@@ -942,11 +1054,18 @@ class MainActivity : Activity() {
             }
         }
 
-        button(page, "Fetch cloud animations") {
+        val cloudFetchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        page.addView(cloudFetchRow)
+        button(cloudFetchRow, "Fetch (page 1)", weight = 1f) {
             cloudPageNumber = 1
             fetchCloudPage(1)
         }
-        button(page, "Next cloud page") { fetchCloudPage(cloudPageNumber + 1) }
+        button(cloudFetchRow, "Next page", weight = 1f) { fetchCloudPage(cloudPageNumber + 1) }
         label(page, "Destination for the downloaded animation")
         val cloudSlotSpinner = spinner(page, listOf("Show now") + (0..11).map { "Store in slot $it" }, 0)
         button(page, "Download selected & send to panel") {
@@ -964,6 +1083,11 @@ class MainActivity : Activity() {
                 try {
                     setStatus("Downloading cloud animation #${item.fileId}…")
                     val bytes = CloudGallery.download(item)
+                    try {
+                        saveToLibrary(bytes, "cloud-${item.fileId}.${item.format.ifEmpty { "gif" }}")
+                        refreshLibrary()
+                    } catch (_: Exception) {
+                    }
                     if (!ble.isConnected) {
                         runOnUiThread { progressBar.visibility = View.GONE }
                         setStatus("Downloaded, but not connected — scan and connect, then send again.")
@@ -1000,6 +1124,94 @@ class MainActivity : Activity() {
             sendCommandUi(Protocol.deleteMaterialsCommand((0..11).toList()), "All slots cleared.")
         }
 
+        // ---- my material library (in-app storage, Home page) ----
+        page = homePage
+        section(page, "My material (in-app library)")
+        label(page, "Pictures/GIFs you pick, download from the cloud, or save from Draw are remembered here. No storage permission needed — this is the app's own folder.")
+        libraryListView = ListView(this).apply {
+            choiceMode = ListView.CHOICE_MODE_SINGLE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(150)
+            ).apply { topMargin = dp(6) }
+        }
+        page.addView(libraryListView)
+        val libraryRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        page.addView(libraryRow)
+        button(libraryRow, "Use as picture", weight = 1f) {
+            val file = libraryItems.getOrNull(libraryListView.checkedItemPosition)
+            if (file == null) {
+                setStatus("Pick an item in My material first.")
+                return@button
+            }
+            Thread {
+                try {
+                    val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                        ?: throw IllegalArgumentException("that file is not a readable picture")
+                    runOnUiThread {
+                        sourceBitmap?.recycle()
+                        sourceBitmap = bmp
+                        refreshPreview()
+                        showEditor(editorScrolls[3])
+                        setStatus("Loaded ${file.name} — Picture editor open, press Send picture.")
+                    }
+                } catch (e: Exception) {
+                    setStatus("Could not load ${file.name}: ${e.message}")
+                }
+            }.start()
+        }
+        button(libraryRow, "Use as GIF", weight = 1f) {
+            val file = libraryItems.getOrNull(libraryListView.checkedItemPosition)
+            if (file == null) {
+                setStatus("Pick an item in My material first.")
+                return@button
+            }
+            Thread {
+                try {
+                    require(file.extension.equals("gif", ignoreCase = true)) { "that file is not a GIF" }
+                    val bytes = file.readBytes()
+                    var frames = 0
+                    var totalMs = 0
+                    GifDecoder.decode(bytes) { _, delayMs ->
+                        frames++
+                        totalMs += delayMs
+                    }
+                    gifSourceBytes = bytes
+                    gifFrameCount = frames
+                    runOnUiThread {
+                        if (::gifStatusText.isInitialized) {
+                            gifStatusText.text = "GIF: $frames frames, loop ${"%.1f".format(totalMs / 1000.0)} s, ${bytes.size / 1024} KB."
+                        }
+                        showEditor(editorScrolls[1])
+                    }
+                    setStatus("Loaded ${file.name} ($frames frames) — GIF editor open, press Send GIF.")
+                } catch (e: Exception) {
+                    setStatus("Could not load ${file.name} as GIF: ${e.message}")
+                }
+            }.start()
+        }
+        button(libraryRow, "Delete", weight = 1f) {
+            val file = libraryItems.getOrNull(libraryListView.checkedItemPosition)
+            if (file == null) {
+                setStatus("Pick an item in My material first.")
+                return@button
+            }
+            Thread {
+                val deleted = file.delete()
+                refreshLibrary()
+                setStatus(if (deleted) "Deleted ${file.name}." else "Could not delete ${file.name}.")
+            }.start()
+        }
+        button(page, "Refresh library") {
+            refreshLibrary()
+            setStatus("My material: ${libraryItems.size} item(s).")
+        }
+        refreshLibrary()
+
         // ---- drawing ----
         page = drawEditor
         section(page, "Draw (graffiti)")
@@ -1011,6 +1223,31 @@ class MainActivity : Activity() {
         val eraser = checkbox(page, "Eraser", false)
         eraser.setOnCheckedChangeListener { _, checked -> drawingView.erasing = checked }
         button(page, "Clear canvas") { drawingView.clearAll() }
+        button(page, "Save drawing to My material") {
+            val gridW = drawingView.gridWidth
+            val gridH = drawingView.gridHeight
+            val bmp = Bitmap.createBitmap(gridW, gridH, Bitmap.Config.ARGB_8888)
+            val pixels = IntArray(gridW * gridH)
+            for (x in 0 until gridW) {
+                for (y in 0 until gridH) {
+                    pixels[y * gridW + x] = drawingView.cells[x][y]
+                }
+            }
+            bmp.setPixels(pixels, 0, gridW, 0, 0, gridW, gridH)
+            Thread {
+                try {
+                    val out = ByteArrayOutputStream()
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    saveToLibrary(out.toByteArray(), "drawing.png")
+                    refreshLibrary()
+                    setStatus("Drawing saved to My material (Home).")
+                } catch (e: Exception) {
+                    setStatus("Could not save the drawing: ${e.message}")
+                } finally {
+                    bmp.recycle()
+                }
+            }.start()
+        }
         button(page, "Send drawing to panel") {
             val byColor = mutableMapOf<Int, MutableList<Pair<Int, Int>>>()
             val cells = drawingView.cells
@@ -1066,6 +1303,12 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        playerHandler.removeCallbacksAndMessages(null)
+        try {
+            mediaPlayer?.release()
+        } catch (_: Exception) {
+        }
+        mediaPlayer = null
         stopMicRhythm(message = null)
         ble.shutdown()
         super.onDestroy()
@@ -1110,7 +1353,7 @@ class MainActivity : Activity() {
             textSize = 18f
             setTypeface(Typeface.DEFAULT_BOLD)
             setTextColor(COLOR_ACCENT_LIGHT)
-            setPadding(0, dp(22), 0, dp(6))
+            setPadding(0, dp(16), 0, dp(4))
         }
         parent.addView(view)
     }
@@ -1125,18 +1368,26 @@ class MainActivity : Activity() {
         parent.addView(view)
     }
 
-    private fun button(parent: LinearLayout, text: String, onClick: () -> Unit): Button {
+    private fun button(
+        parent: LinearLayout, text: String, weight: Float = 0f, onClick: () -> Unit
+    ): Button {
         val view = Button(this).apply {
             this.text = text
             isAllCaps = false
             textSize = 14f
             setTextColor(Color.WHITE)
             background = cardBackground(12, COLOR_CARD)
-            minimumHeight = dp(48)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            minimumHeight = dp(46)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
+                if (weight > 0f) 0 else ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, weight,
+            ).apply {
+                topMargin = dp(6)
+                if (weight > 0f) {
+                    leftMargin = dp(3); rightMargin = dp(3)
+                }
+            }
             setOnClickListener { onClick() }
         }
         parent.addView(view)
@@ -1200,10 +1451,10 @@ class MainActivity : Activity() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBackground(12, COLOR_SLIDER_CARD)
-            setPadding(dp(12), dp(8), dp(12), dp(6))
+            setPadding(dp(12), dp(5), dp(12), dp(3))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
+            ).apply { topMargin = dp(4) }
         }
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val nameView = TextView(this).apply {
@@ -1383,6 +1634,10 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
         val uri: Uri = data?.data ?: return
+        if (requestCode == REQUEST_AUDIO) {
+            loadAudio(uri)
+            return
+        }
         if (requestCode == REQUEST_GIF) {
             loadGif(uri)
             return
@@ -1391,6 +1646,11 @@ class MainActivity : Activity() {
         setStatus("Loading picture…")
         Thread {
             try {
+                try {
+                    copyUriToLibrary(uri, displayNameFor(uri))
+                    refreshLibrary()
+                } catch (_: Exception) {
+                }
                 val bitmap = decodeDownscaled(uri)
                 runOnUiThread {
                     sourceBitmap?.recycle()
@@ -1421,6 +1681,11 @@ class MainActivity : Activity() {
                     }
                     out.toByteArray()
                 } ?: throw IllegalArgumentException("the GIF could not be read")
+                try {
+                    saveToLibrary(bytes, displayNameFor(uri))
+                    refreshLibrary()
+                } catch (_: Exception) {
+                }
                 var frames = 0
                 var totalMs = 0
                 var width = 0
@@ -1531,6 +1796,208 @@ class MainActivity : Activity() {
         if (message != null) setStatus(message)
     }
 
+    // --- in-app library ("My material") ---
+    // App-private storage (getExternalFilesDir with internal fallback): no storage
+    // permission is needed on modern Android, and the system file/photo pickers
+    // above additionally only ever show files the user explicitly picks.
+
+    private fun libraryDir(): File {
+        val dir = getExternalFilesDir("library") ?: File(filesDir, "library")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun sanitizeFileName(name: String): String {
+        val clean = name.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('_', '.', '-')
+        return clean.ifEmpty { "media" }
+    }
+
+    private fun saveToLibrary(bytes: ByteArray, suggestedName: String, folder: File = libraryDir()): File {
+        if (!folder.exists()) folder.mkdirs()
+        val file = File(folder, "${System.currentTimeMillis()}-${sanitizeFileName(suggestedName)}")
+        file.writeBytes(bytes)
+        return file
+    }
+
+    private fun copyUriToLibrary(uri: Uri, suggestedName: String, folder: File = libraryDir()): File? {
+        if (!folder.exists()) folder.mkdirs()
+        val file = File(folder, "${System.currentTimeMillis()}-${sanitizeFileName(suggestedName)}")
+        val input = contentResolver.openInputStream(uri) ?: return null
+        var total = 0L
+        input.use { inp ->
+            FileOutputStream(file).use { out ->
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val read = inp.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > 100L * 1024 * 1024) {
+                        file.delete()
+                        return null
+                    }
+                    out.write(buffer, 0, read)
+                }
+            }
+        }
+        return file
+    }
+
+    private fun displayNameFor(uri: Uri): String {
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val name = cursor.getString(0)
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "media"
+    }
+
+    private fun libraryFiles(): List<File> {
+        val extensions = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp")
+        return libraryDir().listFiles()
+            ?.filter { it.isFile && it.extension.lowercase() in extensions }
+            ?.sortedByDescending { it.lastModified() }
+            ?: emptyList()
+    }
+
+    private fun refreshLibrary() {
+        val files = libraryFiles()
+        libraryItems = files
+        if (!::libraryListView.isInitialized) return
+        runOnUiThread {
+            libraryListView.adapter = ArrayAdapter(
+                this, android.R.layout.simple_list_item_single_choice,
+                files.map { "${it.name} · ${it.length() / 1024} KB" },
+            )
+        }
+    }
+
+    // --- music player (Rhythm tab) ---
+
+    private fun loadAudio(uri: Uri) {
+        setStatus("Loading music file…")
+        Thread {
+            try {
+                val name = displayNameFor(uri)
+                val file = copyUriToLibrary(uri, name, File(libraryDir(), "audio"))
+                    ?: throw IllegalArgumentException("the music file could not be read")
+                var title = name
+                var artist = ""
+                var durationMs = 0L
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(file.absolutePath)
+                    title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE) ?: name
+                    artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST) ?: ""
+                    durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull() ?: 0L
+                } catch (_: Exception) {
+                } finally {
+                    retriever.release()
+                }
+                runOnUiThread { setupMediaPlayer(file, title, artist, durationMs) }
+            } catch (e: Exception) {
+                setStatus("Could not load that music file: ${e.message}")
+            }
+        }.start()
+    }
+
+    private fun setupMediaPlayer(file: File, title: String, artist: String, durationMs: Long) {
+        try {
+            mediaPlayer?.release()
+            val player = MediaPlayer()
+            player.setDataSource(file.absolutePath)
+            player.prepare()
+            player.setOnCompletionListener {
+                playerPlayButton?.text = "Play"
+                playerSeekBar?.progress = playerSeekBar?.max ?: 0
+                updatePlayerTimeText()
+            }
+            mediaPlayer = player
+            val actualDuration = if (durationMs > 0) durationMs else player.duration.toLong()
+            playerTrackTitleView?.text = if (artist.isNotEmpty()) "$title — $artist" else title
+            playerSeekBar?.max = actualDuration.toInt().coerceAtLeast(0)
+            playerSeekBar?.progress = 0
+            playerPlayButton?.text = "Play"
+            updatePlayerTimeText()
+            schedulePlayerProgress()
+            setStatus("Music loaded: $title. Press Play to play it on this phone.")
+        } catch (e: Exception) {
+            setStatus("Could not play that file: ${e.message}")
+        }
+    }
+
+    private fun togglePlayPause() {
+        val player = mediaPlayer
+        if (player == null) {
+            setStatus("Choose a music file first.")
+            return
+        }
+        try {
+            if (player.isPlaying) {
+                player.pause()
+                playerPlayButton?.text = "Play"
+            } else {
+                player.start()
+                playerPlayButton?.text = "Pause"
+                schedulePlayerProgress()
+                if (ble.isConnected) {
+                    startMicRhythm()
+                } else {
+                    setStatus("Playing. Connect the panel, then start the live mic rhythm to sync it.")
+                }
+            }
+        } catch (e: Exception) {
+            setStatus("Playback failed: ${e.message}")
+        }
+    }
+
+    private fun stopPlayer() {
+        try {
+            mediaPlayer?.pause()
+            mediaPlayer?.seekTo(0)
+        } catch (_: Exception) {
+        }
+        playerPlayButton?.text = "Play"
+        playerSeekBar?.progress = 0
+        updatePlayerTimeText()
+        setStatus("Playback stopped. (The live mic rhythm keeps running if started.)")
+    }
+
+    private fun schedulePlayerProgress() {
+        playerProgressRunnable?.let { playerHandler.removeCallbacks(it) }
+        val runnable = object : Runnable {
+            override fun run() {
+                val player = mediaPlayer ?: return
+                try {
+                    playerSeekBar?.progress = player.currentPosition
+                    updatePlayerTimeText()
+                    playerHandler.postDelayed(this, if (player.isPlaying) 250 else 800)
+                } catch (_: Exception) {
+                    // player released concurrently (track change / destroy)
+                }
+            }
+        }
+        playerProgressRunnable = runnable
+        playerHandler.post(runnable)
+    }
+
+    private fun updatePlayerTimeText() {
+        val player = mediaPlayer ?: return
+        try {
+            playerTimeView?.text = "${formatTime(player.currentPosition)} / ${formatTime(player.duration)}"
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun formatTime(ms: Int): String {
+        val totalSeconds = (ms.coerceAtLeast(0)) / 1000
+        return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+    }
+
     private fun decodeDownscaled(uri: Uri): Bitmap {
         val resolver = contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -1547,6 +2014,7 @@ class MainActivity : Activity() {
         private const val REQUEST_BLE_PERMISSIONS = 42
         private const val REQUEST_GIF = 43
         private const val REQUEST_MIC = 44
+        private const val REQUEST_AUDIO = 45
 
         // Stock app palette (from its screenshots): near-black navy background,
         // indigo cards, violet accent with a purple-to-magenta gradient for selected states.
