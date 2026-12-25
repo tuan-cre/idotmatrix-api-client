@@ -343,14 +343,22 @@ class MainActivity : Activity() {
         deviceList = ListView(this).apply {
             choiceMode = ListView.CHOICE_MODE_SINGLE
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(120))
+            // Tapping a row selects AND connects — one step, like the stock app.
+            setOnItemClickListener { _, _, position, _ ->
+                deviceObjects.getOrNull(position)?.let { device ->
+                    setStatus("Connecting to ${ble.deviceNameOf(device)}…")
+                    ble.connect(device)
+                }
+            }
         }
         page.addView(deviceList)
         button(page, "Connect to selected") {
             val pos = deviceList.selectedItemPosition
-            if (pos < 0 || pos >= deviceObjects.size) {
-                setStatus("Pick a display from the list first (tap it, then Connect).")
+            val device = deviceObjects.getOrNull(pos) ?: deviceObjects.singleOrNull()
+            if (device == null) {
+                setStatus("No display selected — tap Scan, then tap your panel in the list (tapping it connects directly).")
             } else {
-                ble.connect(deviceObjects[pos])
+                ble.connect(device)
             }
         }
         button(page, "Disconnect") {
