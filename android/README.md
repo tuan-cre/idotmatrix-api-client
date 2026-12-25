@@ -26,6 +26,13 @@ are not set, the debug-signed (installable) APK is published.
 - Music: device-microphone scenes + phone-mic rhythm frames
 - Pictures: fit/fill/stretch, pixel-art scaling, raw-RGB or PNG upload,
   "show now" or store into the 12 device slots; slot clearing
+- GIF animations: decoded and recomposited by the app's own GIF codec,
+  scaled and color-balanced **per frame**, re-encoded with one shared color
+  table (the device drops frames whose tables differ in size)
+- Alarms: picture/GIF behind the 24-byte alarm header, weekday repeats,
+  ring duration and buzzer; disabling an alarm
+- Cloud gallery: the vendor's animation list (signed/encrypted API, rate
+  limited), downloaded, balanced per frame, and sent like any GIF
 - Drawing (graffiti): pixel canvas, eraser, grouped per-color sends
 
 ## Extra beyond the stock app
@@ -38,13 +45,11 @@ are not set, the debug-signed (installable) APK is published.
   change colors the device firmware draws itself (built-in clock styles,
   effects) — only colors the phone sends.
 
-## Next phases (parity completion)
+## Next phases
 
-1. GIF/animation upload with balancing per frame (needs the GIF encoder port,
-   including the shared-palette rules from `idotmatrix/modules/gif.py`)
-2. Alarm pictures (24-byte alarm header over the GIF data)
-3. Vendor cloud gallery (same source the Python TUI uses)
-4. Phone-microphone live rhythm loop (RECORD_AUDIO)
+1. Phone-microphone live rhythm loop (RECORD_AUDIO, loudness every ~60 ms)
+2. Extras chosen after parity: schedules/automations first, then
+   home-screen widgets and share-to-panel
 
 ## Layout
 
@@ -54,3 +59,5 @@ are not set, the debug-signed (installable) APK is published.
   `idotmatrix/util/color_correction.py`)
 - `ImageConverter.kt` — scale/flatten/balance/encode, `TextRenderer.kt` —
   text cell packing, `DrawingView.kt` — the graffiti canvas, `MainActivity.kt` — UI
+- `GifCodec.kt` — GIF decode/composite, median-cut palette + GIF/LZW encode,
+  `CloudGallery.kt` — the vendor gallery client (AES/MD5 signing, rate limited)

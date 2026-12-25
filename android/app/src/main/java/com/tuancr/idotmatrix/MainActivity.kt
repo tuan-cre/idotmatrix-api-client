@@ -26,6 +26,7 @@ import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
+import java.io.ByteArrayOutputStream
 
 /**
  * Single-screen UI for the first-parity build, organized like the stock app's modes:
@@ -55,9 +56,12 @@ class MainActivity : Activity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var colorSwatch: View
     private lateinit var drawingView: DrawingView
+    private lateinit var gifStatusText: TextView
 
     private var sourceBitmap: Bitmap? = null
     private var previewBitmap: Bitmap? = null
+    private var gifSourceBytes: ByteArray? = null
+    private var gifFrameCount: Int = 0
 
     // Countdown remembers the last start time, like the official app / Python module.
     private var lastCountdownMinutes = 0
@@ -387,6 +391,157 @@ class MainActivity : Activity() {
             sendCommandUi(Protocol.imageRhythmCommand(sliderValue("rhythm_level")), "Rhythm frame sent.")
         }
 
+        // ---- GIF animation ----
+        section(page, "GIF animation")
+        gifStatusText = TextView(this).apply {
+            text = "No GIF chosen yet."
+            textSize = 13f
+        }
+        page.addView(gifStatusText)
+        button(page, "Choose a GIF") {
+            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "image/gif"
+                addCategory(Intent.CATEGORY_OPENABLE)
+            }
+            startActivityForResult(Intent.createChooser(intent, "Choose a GIF"), REQUEST_GIF)
+        }
+        label(page, "How the GIF is fitted to the panel (color balancing applies to every frame):")
+        val gifResizeSpinner = spinner(page, listOf("Fit (letterbox, black bars)", "Fill (crop)", "Stretch"), 0)
+        val gifPixelArt = checkbox(page, "Pixel art (nearest-neighbour scaling)", true)
+        label(page, "Destination")
+        val gifSlotSpinner = spinner(page, listOf("Show now") + (0..11).map { "Store in slot $it" }, 0)
+        button(page, "Send GIF to panel") {
+            val src = gifSourceBytes
+            if (src == null) {
+                setStatus("Choose a GIF first.")
+                return@button
+            }
+            val size = currentScreenSize()
+            val correction = currentCorrection()
+            val mode = when (gifResizeSpinner.selectedItemPosition) {
+                1 -> ImageConverter.ResizeMode.FILL
+                2 -> ImageConverter.ResizeMode.STRETCH
+                else -> ImageConverter.ResizeMode.FIT
+            }
+            val nearest = gifPixelArt.isChecked
+            val slotPos = gifSlotSpinner.selectedItemPosition
+            progressBar.visibility = View.VISIBLE
+            progressBar.progress = 0
+            ble.io {
+                if (!ble.isConnected) {
+                    runOnUiThread { progressBar.visibility = View.GONE }
+                    setStatus("Not connected — scan and connect first.")
+                    return@io
+                }
+                try {
+                    val converted = GifConverter.convert(src, size.width, size.height, mode, nearest, correction)
+                    val index = if (slotPos == 0) Protocol.INDEX_SHOW_NOW else slotPos - 1
+                    val packets = Protocol.createGifPackets(converted.data, ble.blePacketSize, index)
+                    val ok = ble.sendUploadPackets(packets) { done, total ->
+                        runOnUiThread { progressBar.progress = if (total == 0) 0 else done * 100 / total }
+                    }
+                    runOnUiThread { progressBar.visibility = View.GONE }
+                    setStatus(
+                        if (ok) "GIF sent: ${converted.frameCount} frames, ${converted.data.size / 1024} KB."
+                        else "GIF upload failed — see status above."
+                    )
+                } catch (e: Exception) {
+                    runOnUiThread { progressBar.visibility = View.GONE }
+                    setStatus("GIF failed: ${e.message}")
+                }
+            }
+        }
+
+        // ---- alarm ----
+        section(page, "Alarm")
+        label(
+            page,
+            "Uses the chosen GIF if one is picked above, otherwise the chosen picture, " +
+                "balanced. The panel must stay powered; its clock is synced when you set the alarm. " +
+                "Only slot 0 is known to ring on every panel — try it first."
+        )
+        label(page, "Alarm")
+        val alarmSlotSpinner = spinner(page, (0..9).map { "Alarm slot $it" }, 0)
+        addSlider(page, "alarm_hour", "Hour", 0, 23, 7)
+        addSlider(page, "alarm_min", "Minute", 0, 59, 30)
+        label(page, "Repeat on (none = once):")
+        val weekdayChecks = mutableListOf<CheckBox>()
+        for ((_, dayName) in listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday").withIndex()) {
+            weekdayChecks.add(checkbox(page, dayName, false))
+        }
+        val ringDurations = listOf(10, 30, 60, 300, 900)
+        label(page, "Ring duration")
+        val ringSpinner = spinner(page, ringDurations.map { "${it} seconds" }, 0)
+        val alarmBuzzer = checkbox(page, "Buzzer beep", true)
+        button(page, "Set alarm with the chosen picture/GIF") {
+            val slot = alarmSlotSpinner.selectedItemPosition
+            val hour = sliderValue("alarm_hour")
+            val minute = sliderValue("alarm_min")
+            val weekdays = weekdayChecks.mapIndexedNotNull { i, c -> if (c.isChecked) i else null }.toSet()
+            val ring = ringDurations[ringSpinner.selectedItemPosition]
+            val buzzer = alarmBuzzer.isChecked
+            val srcGif = gifSourceBytes
+            val srcBitmap = sourceBitmap
+            val size = currentScreenSize()
+            val correction = currentCorrection()
+            val nearest = gifPixelArt.isChecked
+            progressBar.visibility = View.VISIBLE
+            progressBar.progress = 0
+            ble.io {
+                if (!ble.isConnected) {
+                    runOnUiThread { progressBar.visibility = View.GONE }
+                    setStatus("Not connected — scan and connect first.")
+                    return@io
+                }
+                try {
+                    val gifData: ByteArray = when {
+                        srcGif != null -> GifConverter.convert(
+                            srcGif, size.width, size.height, ImageConverter.ResizeMode.FIT, nearest, correction
+                        ).data
+                        srcBitmap != null -> {
+                            val corrected = ImageConverter.correctedBitmap(
+                                srcBitmap, size.width, size.height,
+                                ImageConverter.ResizeMode.FIT, nearest, correction,
+                            )
+                            try {
+                                GifConverter.encodeStill(corrected)
+                            } finally {
+                                corrected.recycle()
+                            }
+                        }
+                        else -> throw IllegalArgumentException("choose a picture or a GIF first")
+                    }
+                    // the device only rings at the real time, and it loses it without power
+                    ble.sendCommand(Protocol.setTimeCommand(), waitForAck = false)
+                    val packets = Protocol.createAlarmPackets(
+                        gifData, slot, Protocol.alarmFlags(true, weekdays),
+                        hour, minute, ring, buzzer, ble.blePacketSize,
+                    )
+                    val ok = ble.sendUploadPackets(packets) { done, total ->
+                        runOnUiThread { progressBar.progress = if (total == 0) 0 else done * 100 / total }
+                    }
+                    runOnUiThread { progressBar.visibility = View.GONE }
+                    setStatus(
+                        if (ok) "Alarm set for %02d:%02d (slot %d). It shows a preview now.".format(hour, minute, slot)
+                        else "Alarm upload failed — see status above."
+                    )
+                } catch (e: Exception) {
+                    runOnUiThread { progressBar.visibility = View.GONE }
+                    setStatus("Alarm failed: ${e.message}")
+                }
+            }
+        }
+        button(page, "Disable alarm (with the settings above)") {
+            val weekdays = weekdayChecks.mapIndexedNotNull { i, c -> if (c.isChecked) i else null }.toSet()
+            sendCommandUi(
+                Protocol.disableAlarmCommand(
+                    alarmSlotSpinner.selectedItemPosition, sliderValue("alarm_hour"), sliderValue("alarm_min"),
+                    ringDurations[ringSpinner.selectedItemPosition], alarmBuzzer.isChecked, weekdays,
+                ),
+                "Alarm disabled."
+            )
+        }
+
         // ---- picture ----
         section(page, "Picture")
         button(page, "Choose a picture") {
@@ -455,6 +610,89 @@ class MainActivity : Activity() {
             }
         }
 
+        // ---- cloud gallery ----
+        section(page, "Cloud gallery (vendor animations)")
+        label(page, "Animations from the vendor server for this panel size. They are downloaded, color-balanced like a GIF, and sent to the panel. The server is rate-limited, so fetching waits a second between requests.")
+        val cloudCategorySpinner = spinner(page, CloudGallery.CATEGORIES.map { it.second }, 0)
+        var cloudItems: List<CloudGallery.Item> = emptyList()
+        var cloudPageNumber = 1
+        val cloudList = ListView(this).apply {
+            choiceMode = ListView.CHOICE_MODE_SINGLE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(140))
+        }
+        page.addView(cloudList)
+
+        fun fetchCloudPage(pageToFetch: Int) {
+            val category = CloudGallery.CATEGORIES[cloudCategorySpinner.selectedItemPosition].first
+            val sz = currentScreenSize()
+            setStatus("Fetching cloud gallery page $pageToFetch…")
+            ble.io {
+                try {
+                    val result = CloudGallery.listItems(category, sz.width, sz.height, pageToFetch)
+                    cloudItems = result.items
+                    cloudPageNumber = result.page
+                    runOnUiThread {
+                        cloudList.adapter = ArrayAdapter(
+                            this@MainActivity,
+                            android.R.layout.simple_list_item_single_choice,
+                            result.items.map { "#${it.fileId} · ${it.width}x${it.height} · ${it.format}" },
+                        )
+                        setStatus("Cloud page ${result.page}/${result.totalPages} (${result.totalCount} animations). Pick one, then download & send.")
+                    }
+                } catch (e: Exception) {
+                    setStatus("Cloud gallery failed: ${e.message}")
+                }
+            }
+        }
+
+        button(page, "Fetch cloud animations") {
+            cloudPageNumber = 1
+            fetchCloudPage(1)
+        }
+        button(page, "Next cloud page") { fetchCloudPage(cloudPageNumber + 1) }
+        label(page, "Destination for the downloaded animation")
+        val cloudSlotSpinner = spinner(page, listOf("Show now") + (0..11).map { "Store in slot $it" }, 0)
+        button(page, "Download selected & send to panel") {
+            val item = cloudItems.getOrNull(cloudList.selectedItemPosition)
+            if (item == null) {
+                setStatus("Fetch the cloud list and pick an animation first.")
+                return@button
+            }
+            val size = currentScreenSize()
+            val correction = currentCorrection()
+            val slotPos = cloudSlotSpinner.selectedItemPosition
+            progressBar.visibility = View.VISIBLE
+            progressBar.progress = 0
+            ble.io {
+                try {
+                    setStatus("Downloading cloud animation #${item.fileId}…")
+                    val bytes = CloudGallery.download(item)
+                    if (!ble.isConnected) {
+                        runOnUiThread { progressBar.visibility = View.GONE }
+                        setStatus("Downloaded, but not connected — scan and connect, then send again.")
+                        return@io
+                    }
+                    val converted = GifConverter.convert(
+                        bytes, size.width, size.height,
+                        ImageConverter.ResizeMode.FIT, nearest = true, correction,
+                    )
+                    val index = if (slotPos == 0) Protocol.INDEX_SHOW_NOW else slotPos - 1
+                    val packets = Protocol.createGifPackets(converted.data, ble.blePacketSize, index)
+                    val ok = ble.sendUploadPackets(packets) { done, total ->
+                        runOnUiThread { progressBar.progress = if (total == 0) 0 else done * 100 / total }
+                    }
+                    runOnUiThread { progressBar.visibility = View.GONE }
+                    setStatus(
+                        if (ok) "Cloud animation sent: ${converted.frameCount} frames, ${converted.data.size / 1024} KB."
+                        else "Cloud animation upload failed — see status above."
+                    )
+                } catch (e: Exception) {
+                    runOnUiThread { progressBar.visibility = View.GONE }
+                    setStatus("Cloud send failed: ${e.message}")
+                }
+            }
+        }
+
         section(page, "Device slots (stored pictures/animations)")
         addSlider(page, "clear_slot", "Slot to clear", 0, 11, 0)
         button(page, "Clear selected slot") {
@@ -509,9 +747,9 @@ class MainActivity : Activity() {
 
         label(
             page,
-            "\nComing in the next builds: GIF/animation upload (with balancing per frame), " +
-                "alarm pictures, and the vendor cloud gallery. Protocol: docs/DEVICE-PROTOCOL.md " +
-                "of the Python library this app is ported from (GPL-3.0)."
+            "\nGIF animation, alarm pictures and the vendor cloud gallery are included above. " +
+                "Next: a live phone-microphone rhythm loop, schedules and widgets. " +
+                "Protocol: docs/DEVICE-PROTOCOL.md of the Python library this app is ported from (GPL-3.0)."
         )
 
         val scroll = android.widget.ScrollView(this)
@@ -772,8 +1010,13 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in API 30, kept because the app has no AndroidX dependency")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_IMAGE || resultCode != RESULT_OK) return
+        if (resultCode != RESULT_OK) return
         val uri: Uri = data?.data ?: return
+        if (requestCode == REQUEST_GIF) {
+            loadGif(uri)
+            return
+        }
+        if (requestCode != REQUEST_IMAGE) return
         setStatus("Loading picture…")
         Thread {
             try {
@@ -786,6 +1029,46 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) {
                 setStatus("Could not load that picture: ${e.message}")
+            }
+        }.start()
+    }
+
+    private fun loadGif(uri: Uri) {
+        setStatus("Loading GIF…")
+        Thread {
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        require(total <= 20 * 1024 * 1024) { "GIF is larger than 20 MB" }
+                        out.write(buffer, 0, read)
+                    }
+                    out.toByteArray()
+                } ?: throw IllegalArgumentException("the GIF could not be read")
+                var frames = 0
+                var totalMs = 0
+                var width = 0
+                var height = 0
+                GifDecoder.decode(bytes) { bitmap, delayMs ->
+                    frames++
+                    totalMs += delayMs
+                    width = bitmap.width
+                    height = bitmap.height
+                }
+                gifSourceBytes = bytes
+                gifFrameCount = frames
+                val info = "GIF: $frames frames, ${width}x$height, loop ${"%.1f".format(totalMs / 1000.0)} s, ${bytes.size / 1024} KB."
+                runOnUiThread {
+                    if (::gifStatusText.isInitialized) gifStatusText.text = info
+                }
+                setStatus(info)
+            } catch (e: Exception) {
+                setStatus("Could not load that GIF: ${e.message}")
             }
         }.start()
     }
@@ -804,5 +1087,6 @@ class MainActivity : Activity() {
     companion object {
         private const val REQUEST_IMAGE = 41
         private const val REQUEST_BLE_PERMISSIONS = 42
+        private const val REQUEST_GIF = 43
     }
 }

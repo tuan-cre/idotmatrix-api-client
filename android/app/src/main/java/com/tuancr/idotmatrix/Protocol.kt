@@ -369,6 +369,111 @@ object Protocol {
         return header + packet
     }
 
+    // --- GIF upload packets (port of GifModule.create_gif_data_packets) ---
+
+    const val HEADER_SIZE_GIF = 16
+
+    /**
+     * GIF variant of the 16-byte chunk header (type 1). Byte 15 is the index: 13 = show now,
+     * 0..11 = store in that slot. For index 12 the display-time bytes stay 0 (the app's
+     * special case); otherwise they hold the display time in seconds, little endian.
+     */
+    fun createGifPackets(
+        gifData: ByteArray,
+        blePacketSize: Int = BLE_PACKET_SIZE,
+        index: Int = INDEX_SHOW_NOW,
+        displayTimeSeconds: Int = DEFAULT_DISPLAY_TIME_SECONDS,
+    ): List<List<ByteArray>> {
+        require(gifData.isNotEmpty()) { "GIF data cannot be empty" }
+        val crc = CRC32().apply { update(gifData) }.value.toInt()
+        return splitIntoChunks(gifData, CHUNK_SIZE_4096).mapIndexed { i, chunk ->
+            val header = ByteArray(HEADER_SIZE_GIF)
+            val packetLength = chunk.size + HEADER_SIZE_GIF
+            header[0] = (packetLength % 256).toByte()
+            header[1] = (packetLength / 256).toByte()
+            header[2] = TYPE_GIF.toByte()
+            header[3] = 0
+            header[4] = (if (i > 0) 2 else 0).toByte()
+            putInt32Le(header, 5, gifData.size)
+            putInt32Le(header, 9, crc)
+            if (index != 12) {
+                header[13] = (displayTimeSeconds % 256).toByte()
+                header[14] = (displayTimeSeconds / 256).toByte()
+            }
+            header[15] = (index and 0xFF).toByte()
+            splitIntoChunks(header + chunk, blePacketSize)
+        }
+    }
+
+    // --- alarms (port of AlarmModule) ---
+
+    const val HEADER_SIZE_ALARM = 24
+    const val PICTURE_TYPE_GIF = 1
+    const val PICTURE_ID_OFFSET = 20
+
+    /** Bit 0: alarm on; bits 1..7: repeat days Monday(0)..Sunday(6); none = once. */
+    fun alarmFlags(enabled: Boolean, weekdays: Set<Int>): Int {
+        require(weekdays.all { it in 0..6 }) { "weekdays must be 0 (Monday) to 6 (Sunday)" }
+        var flags = if (enabled) 1 else 0
+        for (day in weekdays) flags = flags or (1 shl (day + 1))
+        return flags
+    }
+
+    /** Switches an alarm off by sending its settings with the enabled bit cleared, no picture. */
+    fun disableAlarmCommand(
+        slot: Int, hour: Int, minute: Int, ringDurationSeconds: Int, buzzer: Boolean,
+        weekdays: Set<Int> = emptySet(),
+    ): ByteArray = buildCommand(
+        ALARM, slot, alarmFlags(false, weekdays), hour, minute,
+        ringDurationSeconds % 256, (ringDurationSeconds / 256) % 256,
+        PICTURE_TYPE_GIF, if (buzzer) 1 else 0,
+    )
+
+    /**
+     * Alarm picture packets: the GIF split into 4096-byte parts, each behind a 24-byte header
+     * with the alarm settings, first/continuation flag, total length and CRC32. Every part is
+     * acknowledged by the device (`05 00 00 80 03`).
+     */
+    fun createAlarmPackets(
+        gifData: ByteArray,
+        slot: Int,
+        flags: Int,
+        hour: Int,
+        minute: Int,
+        ringDurationSeconds: Int,
+        buzzer: Boolean,
+        blePacketSize: Int = BLE_PACKET_SIZE,
+    ): List<List<ByteArray>> {
+        require(gifData.isNotEmpty()) { "alarm picture (GIF data) cannot be empty" }
+        require(slot in 0..9) { "alarm slot must be 0..9, got $slot" }
+        require(hour in 0..23) { "alarm hour must be 0..23, got $hour" }
+        require(minute in 0..59) { "alarm minute must be 0..59, got $minute" }
+        require(ringDurationSeconds in 1..0xFFFF) { "ring duration must be 1..65535 seconds" }
+        val crc = CRC32().apply { update(gifData) }.value.toInt()
+        return splitIntoChunks(gifData, CHUNK_SIZE_4096).mapIndexed { i, part ->
+            val header = ByteArray(HEADER_SIZE_ALARM)
+            val packetLength = HEADER_SIZE_ALARM + part.size
+            header[0] = (packetLength % 256).toByte()
+            header[1] = (packetLength / 256).toByte()
+            header[2] = ALARM.opcode.toByte()
+            header[3] = ALARM.subcommand.toByte()
+            header[4] = slot.toByte()
+            header[5] = flags.toByte()
+            header[6] = hour.toByte()
+            header[7] = minute.toByte()
+            header[8] = (ringDurationSeconds % 256).toByte()
+            header[9] = (ringDurationSeconds / 256).toByte()
+            header[10] = PICTURE_TYPE_GIF.toByte()
+            header[11] = (if (buzzer) 1 else 0).toByte()
+            header[12] = (if (i > 0) 2 else 0).toByte() // 0 = first part, 2 = following parts
+            putInt32Le(header, 13, gifData.size)
+            putInt32Le(header, 17, crc)
+            // bytes 21 and 22 stay 0
+            header[23] = (slot + PICTURE_ID_OFFSET).toByte()
+            splitIntoChunks(header + part, blePacketSize)
+        }
+    }
+
     private fun putInt32Le(target: ByteArray, offset: Int, value: Int) {
         target[offset] = value.toByte()
         target[offset + 1] = (value ushr 8).toByte()
