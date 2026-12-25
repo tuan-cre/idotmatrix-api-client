@@ -10,7 +10,9 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -117,17 +119,43 @@ class BleClient(private val context: Context) {
 
     // --- scanning ---
 
+    @Volatile
+    private var isScanning = false
+
+    private var scanRetryScheduled = false
+
+    private val scanTimeoutRunnable = Runnable {
+        if (isScanning) {
+            stopScan()
+            val foundAny = synchronized(foundDevices) { foundDevices.isNotEmpty() }
+            postStatus(
+                if (foundAny) "Scan finished — pick a display above and tap Connect."
+                else "No display found in 30 s. Make sure the panel is on and nearby, then tap Scan again. " +
+                    "(On Android 11 and older, Location must also be on for BLE scanning.)"
+            )
+        }
+    }
+
+    private val scanStartRunnable = Runnable { beginScan() }
+
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val device = result.device
+            val record = result.scanRecord
             val name = try {
-                device.name ?: result.scanRecord?.deviceName
+                device.name ?: record?.deviceName
             } catch (_: SecurityException) {
-                result.scanRecord?.deviceName
-            } ?: return
-            if (!name.startsWith("IDM-")) return
+                record?.deviceName
+            }
+            val advertisesService = record?.serviceUuids?.contains(SERVICE_UUID) == true
+            // Panels advertise as IDM-xxxxxx, but the name can be missing from a scan
+            // result when the name permission has not been granted yet — also accept
+            // anything advertising the iDotMatrix service.
+            val nameMatches = name?.startsWith(DEVICE_NAME_PREFIX) == true
+            if (!nameMatches && !advertisesService) return
             val snapshot: List<BluetoothDevice>
             synchronized(foundDevices) {
+                if (foundDevices.containsKey(device.address)) return
                 foundDevices[device.address] = device
                 snapshot = foundDevices.values.toList()
             }
@@ -135,29 +163,94 @@ class BleClient(private val context: Context) {
         }
 
         override fun onScanFailed(errorCode: Int) {
-            postStatus("Scan failed (code $errorCode)")
+            isScanning = false
+            when (errorCode) {
+                SCAN_FAILED_ALREADY_STARTED -> {
+                    // A previous scan is still registered with the stack (stop is
+                    // asynchronous). Wait briefly and retry once instead of failing.
+                    if (!scanRetryScheduled) {
+                        scanRetryScheduled = true
+                        postStatus("Scan was already running — restarting it…")
+                        mainHandler.postDelayed(scanStartRunnable, 600)
+                    } else {
+                        scanRetryScheduled = false
+                        postStatus("Scan could not restart (code 1). Turn Bluetooth off and on, then tap Scan.")
+                    }
+                }
+                SCAN_FAILED_REGISTRATION_FAILED -> postStatus(
+                    "Scan registration failed (code 2). Turn Bluetooth off and on, then tap Scan again."
+                )
+                SCAN_FAILED_INTERNAL_ERROR -> postStatus(
+                    "Scan failed internally (code 3). Turn Bluetooth off and on, then tap Scan again."
+                )
+                SCAN_FAILED_FEATURE_UNSUPPORTED -> postStatus(
+                    "BLE scanning is not supported in this mode on this phone (code 4)."
+                )
+                else -> postStatus("Scan failed (code $errorCode). Turn Bluetooth off and on, then tap Scan again.")
+            }
         }
     }
 
-    fun startScan(): Boolean {
+    private fun hasScanPermission(): Boolean {
+        val permission = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> Manifest.permission.BLUETOOTH_SCAN
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.M -> Manifest.permission.ACCESS_FINE_LOCATION
+            else -> return true
+        }
+        return context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun beginScan(): Boolean {
         val scanner = adapter?.bluetoothLeScanner ?: run {
             postStatus("Bluetooth LE scanning is not available on this device")
             return false
         }
         return try {
             scanner.startScan(scanCallback)
+            isScanning = true
+            scanRetryScheduled = false
+            mainHandler.removeCallbacks(scanTimeoutRunnable)
+            mainHandler.postDelayed(scanTimeoutRunnable, SCAN_TIMEOUT_MS)
             postStatus("Scanning for iDotMatrix displays…")
             true
+        } catch (e: SecurityException) {
+            isScanning = false
+            postStatus("Bluetooth permission missing — allow it, then tap Scan again. (${e.message})")
+            false
         } catch (e: Exception) {
+            isScanning = false
             postStatus("Scan could not start: ${e.message}")
             false
         }
     }
 
+    fun startScan(): Boolean {
+        if (!hasScanPermission()) {
+            postStatus("Bluetooth scan permission is missing — allow it in the dialog, then tap Scan again.")
+            return false
+        }
+        if (adapter?.isEnabled != true) {
+            postStatus("Bluetooth is off — turn it on, then tap Scan.")
+            return false
+        }
+        // Never collide with a still-running scan (that is error code 1): stop first,
+        // then start on the next main-loop turn so the stack can unregister.
+        stopScan()
+        mainHandler.removeCallbacks(scanStartRunnable)
+        mainHandler.post(scanStartRunnable)
+        postStatus("Scanning for iDotMatrix displays…")
+        return true
+    }
+
     fun stopScan() {
-        try {
-            adapter?.bluetoothLeScanner?.stopScan(scanCallback)
-        } catch (_: Exception) {
+        mainHandler.removeCallbacks(scanStartRunnable)
+        mainHandler.removeCallbacks(scanTimeoutRunnable)
+        if (isScanning) {
+            try {
+                adapter?.bluetoothLeScanner?.stopScan(scanCallback)
+            } catch (_: Exception) {
+            }
+            isScanning = false
         }
     }
 
@@ -456,5 +549,12 @@ class BleClient(private val context: Context) {
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         const val DEVICE_NAME_PREFIX = "IDM-"
+
+        private const val SCAN_TIMEOUT_MS = 30000L
+        // BluetoothLeScanner.ScanCallback failure codes (android.bluetooth.le.ScanCallback)
+        private const val SCAN_FAILED_ALREADY_STARTED = 1
+        private const val SCAN_FAILED_REGISTRATION_FAILED = 2
+        private const val SCAN_FAILED_INTERNAL_ERROR = 3
+        private const val SCAN_FAILED_FEATURE_UNSUPPORTED = 4
     }
 }

@@ -332,8 +332,11 @@ class MainActivity : Activity() {
                 !ble.isBluetoothAvailable -> setStatus("Bluetooth LE is not available on this device.")
                 !ble.isBluetoothEnabled -> setStatus("Bluetooth is off — turn it on, then scan again.")
                 else -> {
-                    ensureBlePermissions()
-                    ble.startScan()
+                    if (ensureBlePermissions()) {
+                        ble.startScan()
+                    } else {
+                        setStatus("Allow the Bluetooth permission in the dialog, then tap Scan again.")
+                    }
                 }
             }
         }
@@ -1327,20 +1330,23 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ permissions & picture picking
 
-    private fun ensureBlePermissions() {
+    /** Returns true when all BLE permissions are already granted; otherwise requests them. */
+    private fun ensureBlePermissions(): Boolean {
         val needed: Array<String> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         } else {
-            return
+            return true
         }
         val missing = needed.filter {
             checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
         }
         if (missing.isNotEmpty()) {
             requestPermissions(missing.toTypedArray(), REQUEST_BLE_PERMISSIONS)
+            return false
         }
+        return true
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
