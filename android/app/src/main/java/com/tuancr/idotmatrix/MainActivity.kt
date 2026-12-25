@@ -335,7 +335,7 @@ class MainActivity : Activity() {
                     if (ensureBlePermissions()) {
                         ble.startScan()
                     } else {
-                        setStatus("Allow the Bluetooth permission in the dialog, then tap Scan again.")
+                        setStatus("Bluetooth permission not granted yet — allow it in the dialog, or in Settings > Apps > iDotMatrix Studio > Permissions (Nearby devices), then tap Scan again.")
                     }
                 }
             }
@@ -1353,7 +1353,10 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_BLE_PERMISSIONS) {
             val denied = grantResults.any { it != PackageManager.PERMISSION_GRANTED }
-            setStatus(if (denied) "Permission denied — scanning/connecting will fail without it." else "Permissions granted. Now tap Scan.")
+            setStatus(
+                if (denied) "Permission denied — scanning will find nothing without it. Enable Nearby devices in Settings > Apps > iDotMatrix Studio > Permissions, then tap Scan."
+                else "Permissions granted. Now tap Scan."
+            )
         } else if (requestCode == REQUEST_MIC) {
             val denied = grantResults.any { it != PackageManager.PERMISSION_GRANTED }
             setStatus(

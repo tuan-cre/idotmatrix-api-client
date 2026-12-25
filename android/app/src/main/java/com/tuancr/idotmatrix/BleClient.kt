@@ -10,6 +10,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -130,8 +131,9 @@ class BleClient(private val context: Context) {
             val foundAny = synchronized(foundDevices) { foundDevices.isNotEmpty() }
             postStatus(
                 if (foundAny) "Scan finished — pick a display above and tap Connect."
-                else "No display found in 30 s. Make sure the panel is on and nearby, then tap Scan again. " +
-                    "(On Android 11 and older, Location must also be on for BLE scanning.)"
+                else "No display found in 30 s. Check: panel powered on and nearby, Nearby devices permission " +
+                    "allowed (Settings > Apps > iDotMatrix Studio > Permissions), Bluetooth on. " +
+                    "On Android 11 and older the system Location toggle must also be on."
             )
         }
     }
@@ -206,7 +208,13 @@ class BleClient(private val context: Context) {
             return false
         }
         return try {
-            scanner.startScan(scanCallback)
+            // Low-latency mode: panels may advertise infrequently, and the user is
+            // actively waiting for this scan (it auto-stops after 30 s anyway).
+            val settings = ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+                .build()
+            scanner.startScan(null, settings, scanCallback)
             isScanning = true
             scanRetryScheduled = false
             mainHandler.removeCallbacks(scanTimeoutRunnable)

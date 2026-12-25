@@ -4,7 +4,12 @@
     <!-- BLE permissions.
          Android 12+ (API 31+) splits Bluetooth into SCAN/CONNECT runtime permissions;
          older versions need the location permission for scanning. -->
-    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <!-- neverForLocation: we never derive the phone's location from scan results.
+         Without this flag, Android 12+ silently returns no scan results at all
+         when the system Location toggle is off. -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH"
         android:maxSdkVersion="30" />
