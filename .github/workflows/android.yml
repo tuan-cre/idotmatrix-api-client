@@ -1,0 +1,117 @@
+name: Android
+
+# Builds the Android app in android/ and publishes APKs:
+# - every push to main/android-app and every pull request touching android/:
+#   APKs are attached to the workflow run as artifacts (download from the run page);
+# - pushing a version tag (e.g. v0.1.0): a GitHub Release is created automatically
+#   with the APK attached, ready to sideload.
+#
+# Signing: if the repository secrets ANDROID_KEYSTORE_BASE64, ANDROID_KEY_ALIAS,
+# ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_PASSWORD are set, the release build is
+# signed with that keystore and the signed APK is published. Without them the release
+# APK is unsigned (not installable), so the installable debug-signed APK is published
+# instead — fine for testing, switch to a real keystore before publishing widely.
+# Keep a backup of the keystore and passwords: without them, future signed updates
+# cannot be installed over older ones.
+
+on:
+  push:
+    branches: [main, android-app]
+    tags: ["v*"]
+    paths: ["android/**", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["android/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # needed to create the GitHub Release on tags
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+
+      - name: Install Android SDK packages (idempotent)
+        run: |
+          if command -v sdkmanager >/dev/null 2>&1; then SM=sdkmanager;
+          else SM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"; fi
+          yes | "$SM" --licenses >/dev/null 2>&1 || true
+          "$SM" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Prepare release signing (only if the secrets exist)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "Release signing keystore found — the release APK will be signed."
+          else
+            echo "No signing secrets — release APK stays unsigned, debug APK will be published instead."
+          fi
+
+      - name: Build debug and release APKs
+        working-directory: android
+        env:
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleDebug assembleRelease --stacktrace --no-daemon
+
+      - name: Upload APKs as workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: idotmatrix-android-${{ github.ref_name }}
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/release/app-release.apk
+            android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: warn
+
+      - name: Prepare the release APK file name (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        id: asset
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p dist
+          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
+            SRC="android/app/build/outputs/apk/release/app-release.apk"
+            KIND="signed release build"
+          else
+            SRC="android/app/build/outputs/apk/debug/app-debug.apk"
+            KIND="debug-signed build (no signing secrets configured)"
+          fi
+          cp "$SRC" "dist/idotmatrix-android-${TAG}.apk"
+          echo "path=dist/idotmatrix-android-${TAG}.apk" >> "$GITHUB_OUTPUT"
+          echo "APK for the release: ${SRC} (${KIND})"
+
+      - name: Create GitHub Release with the APK (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.asset.outputs.path }}
+          generate_release_notes: true
+          fail_on_no_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

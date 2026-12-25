@@ -1,0 +1,56 @@
+# iDotMatrix Studio (Android)
+
+An Android app for iDotMatrix BLE pixel displays, built to match the official
+`com.tech.idotmatrix` app and go further. The wire protocol, command payloads and
+conversion rules are ported from the Python library in the parent repository
+(reverse engineered from the official app's `BleProtocolN.java`); the behaviour
+notes live in `../docs/DEVICE-PROTOCOL.md`. First target device: **32x32**;
+other sizes (16x16, 64x64, 24x48) can be picked manually and are read from the
+device-info reply when available.
+
+No Android SDK is needed on your machine: GitHub Actions builds the APK
+(`.github/workflows/android.yml`). Every push to `android-app`/`main` attaches
+APKs to the workflow run; pushing a `v*` tag creates a GitHub Release with the
+APK attached for sideloading. If the signing secrets described in the workflow
+are not set, the debug-signed (installable) APK is published.
+
+## Implemented (stock-app parity skeleton)
+
+- BLE scan (`IDM-…`), connect, MTU negotiation, notification/ack handling,
+  4096-byte-chunk uploads that wait for each chunk acknowledgement
+- Device info (firmware, screen type) + clock sync via the set-time reply
+- Brightness, power, flip, freeze, reset, eco mode
+- Clock styles (with date / 24h flags), countdown, chronograph, scoreboard
+- Fullscreen color, the 7 effects
+- Scrolling text (modes, speed, color modes, 8x16 / 16x32 character cells)
+- Music: device-microphone scenes + phone-mic rhythm frames
+- Pictures: fit/fill/stretch, pixel-art scaling, raw-RGB or PNG upload,
+  "show now" or store into the 12 device slots; slot clearing
+- Drawing (graffiti): pixel canvas, eraser, grouped per-color sends
+
+## Extra beyond the stock app
+
+- **Color balancing / white fixing**: per-channel Red/Green/Blue gains plus
+  Saturation and Contrast (percent, 100 = unchanged), presets (Neutral,
+  Warm white, Strong warm, Cool), saved in the app. Applied after scaling and
+  before upload to pictures, the drawing canvas and chosen colors, with a live
+  preview at panel size. Lower Blue (e.g. 50) when white looks blue. It cannot
+  change colors the device firmware draws itself (built-in clock styles,
+  effects) — only colors the phone sends.
+
+## Next phases (parity completion)
+
+1. GIF/animation upload with balancing per frame (needs the GIF encoder port,
+   including the shared-palette rules from `idotmatrix/modules/gif.py`)
+2. Alarm pictures (24-byte alarm header over the GIF data)
+3. Vendor cloud gallery (same source the Python TUI uses)
+4. Phone-microphone live rhythm loop (RECORD_AUDIO)
+
+## Layout
+
+- `Protocol.kt` — command table, packet builders, upload/device-info parsing
+- `BleClient.kt` — scanning, GATT, write queue, ack waits, upload pacing
+- `ColorCorrection.kt` — the balancing transform (port of
+  `idotmatrix/util/color_correction.py`)
+- `ImageConverter.kt` — scale/flatten/balance/encode, `TextRenderer.kt` —
+  text cell packing, `DrawingView.kt` — the graffiti canvas, `MainActivity.kt` — UI
