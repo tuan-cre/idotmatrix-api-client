@@ -13,12 +13,16 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.content.res.ColorStateList
+import android.graphics.drawable.GradientDrawable
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -29,13 +33,15 @@ import android.widget.TextView
 import java.io.ByteArrayOutputStream
 
 /**
- * Single-screen UI for the first-parity build, organized like the stock app's modes:
- * connection, display settings, color balancing (the extra), colour/effects, clock,
- * countdown, chronograph, scoreboard, text, music, picture (+ slots), and drawing.
+ * UI modelled on the stock app (from its store screenshots and manual): a dark
+ * navy/violet theme, a room-hero device card and 3x3 quick-action grid on Home, a
+ * five-tab bottom bar (Home / Model / Cloud / Rhythm / Settings gear), and editor
+ * screens (Graffiti, Animation, Text, Picture) opened from the Home grid with a
+ * back header and no bottom bar. Model holds clock/lighting/timers/alarm; Settings
+ * holds display/eco, the color balancing (the extra beyond stock), and slots.
  *
  * All BLE work runs on [BleClient]'s IO thread; button handlers capture widget values on
- * the main thread first. GIF upload, alarm pictures and the cloud gallery are the next
- * phases (see FEATURES.md) — they need the GIF encoder port.
+ * the main thread first.
  *
  * First target device: 32x32. Other sizes are selectable manually and auto-detected
  * from the device info reply when available.
@@ -57,6 +63,8 @@ class MainActivity : Activity() {
     private lateinit var colorSwatch: View
     private lateinit var drawingView: DrawingView
     private lateinit var gifStatusText: TextView
+    private lateinit var panelPreviewView: PanelPreviewView
+    private lateinit var deviceCardText: TextView
 
     private var sourceBitmap: Bitmap? = null
     private var previewBitmap: Bitmap? = null
@@ -85,8 +93,18 @@ class MainActivity : Activity() {
                 if (info != null) {
                     val size = info.screenSize?.toString() ?: "type ${info.screenType} (unsupported yet)"
                     setStatus("Connected: firmware ${info.firmwareVersion}, screen $size${if (info.passwordProtected) ", password protected" else ""}")
+                    runOnUiThread {
+                        if (::deviceCardText.isInitialized) {
+                            deviceCardText.text = "${ble.deviceNameOf(device)} · $size · firmware ${info.firmwareVersion}"
+                        }
+                    }
                 } else {
                     setStatus("Connected, but the device info did not answer — pick the panel size manually.")
+                    runOnUiThread {
+                        if (::deviceCardText.isInitialized) {
+                            deviceCardText.text = "${ble.deviceNameOf(device)} · connected"
+                        }
+                    }
                 }
                 runOnUiThread { refreshPreview() }
             }
@@ -94,6 +112,7 @@ class MainActivity : Activity() {
 
         override fun onDisconnected(reason: String) {
             statusText.text = reason
+            if (::deviceCardText.isInitialized) deviceCardText.text = "Not connected"
         }
     }
 
@@ -105,23 +124,195 @@ class MainActivity : Activity() {
         ble = BleClient(this)
         ble.listener = bleListener
 
-        val page = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(32))
+        // Stock-style shell: dark theme, five-tab bottom bar (Home / Model / Cloud /
+        // Rhythm / Settings — the stock app's tabs), and editor overlays (Graffiti,
+        // Animation, Text, Picture) opened from the Home grid with a back header.
+        val homePage = tabPage()
+        val modelPage = tabPage()
+        val cloudTabPage = tabPage()
+        val rhythmPage = tabPage()
+        val settingsPage = tabPage()
+        val tabPages = listOf(homePage, modelPage, cloudTabPage, rhythmPage, settingsPage)
+        val tabScrolls = tabPages.map { tab ->
+            android.widget.ScrollView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                addView(tab)
+                visibility = View.GONE
+            }
         }
+        val drawEditor = tabPage()
+        val gifEditor = tabPage()
+        val textEditor = tabPage()
+        val pictureEditor = tabPage()
+        val editorScrolls = listOf(drawEditor, gifEditor, textEditor, pictureEditor).map { editor ->
+            android.widget.ScrollView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                addView(editor)
+                visibility = View.GONE
+            }
+        }
+        val contentFrame = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        (tabScrolls + editorScrolls).forEach { contentFrame.addView(it) }
 
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(COLOR_BACKGROUND)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
         val title = TextView(this).apply {
             text = "iDotMatrix Studio"
-            textSize = 24f
+            textSize = 22f
             setTypeface(Typeface.DEFAULT_BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(16), dp(12), dp(16), 0)
         }
-        page.addView(title)
+        root.addView(title)
         statusText = TextView(this).apply {
             text = "Not connected. Scan, pick your IDM panel, then Connect."
-            textSize = 14f
-            setPadding(0, dp(6), 0, dp(6))
+            textSize = 13f
+            setTextColor(COLOR_TEXT_SECONDARY)
+            setPadding(dp(16), dp(4), dp(16), dp(10))
         }
-        page.addView(statusText)
+        root.addView(statusText)
+        root.addView(contentFrame)
+
+        val navBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(COLOR_NAV_BACKGROUND)
+            setPadding(dp(8), dp(6), dp(8), dp(10))
+        }
+        var currentTab = 0
+        val navButtons = mutableListOf<Button>()
+        fun styleNavButton(button: Button, selected: Boolean) {
+            button.background = if (selected) gradientBackground(18) else null
+            button.setTextColor(if (selected) Color.WHITE else COLOR_TEXT_SECONDARY)
+        }
+        fun showTab(index: Int) {
+            currentTab = index
+            tabScrolls.forEachIndexed { i, scroll -> scroll.visibility = if (i == index) View.VISIBLE else View.GONE }
+            editorScrolls.forEach { it.visibility = View.GONE }
+            navBar.visibility = View.VISIBLE
+            navButtons.forEachIndexed { i, button -> styleNavButton(button, i == index) }
+        }
+        fun showEditor(scroll: android.widget.ScrollView) {
+            tabScrolls.forEach { it.visibility = View.GONE }
+            editorScrolls.forEach { it.visibility = if (it === scroll) View.VISIBLE else View.GONE }
+            navBar.visibility = View.GONE
+        }
+        val navDefs = listOf(
+            "Home" to R.drawable.ic_compass,
+            "Model" to R.drawable.ic_grid,
+            "Cloud" to R.drawable.ic_cloud,
+            "Rhythm" to R.drawable.ic_music,
+            "Settings" to R.drawable.ic_gear,
+        )
+        for ((index, def) in navDefs.withIndex()) {
+            val button = Button(this).apply {
+                text = def.first
+                textSize = 10f
+                isAllCaps = false
+                minimumWidth = 0
+                setCompoundDrawablesWithIntrinsicBounds(0, def.second, 0, 0)
+                compoundDrawablePadding = dp(2)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener { showTab(index) }
+            }
+            navButtons.add(button)
+            navBar.addView(button)
+        }
+        root.addView(navBar)
+        showTab(0)
+
+        fun editorHeader(container: LinearLayout, titleText: String) {
+            val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val back = TextView(this).apply {
+                text = "‹"
+                textSize = 30f
+                setTextColor(Color.WHITE)
+                setPadding(dp(4), 0, dp(12), 0)
+                setOnClickListener { showTab(currentTab) }
+            }
+            val heading = TextView(this).apply {
+                text = titleText
+                textSize = 20f
+                setTypeface(Typeface.DEFAULT_BOLD)
+                setTextColor(Color.WHITE)
+            }
+            header.addView(back)
+            header.addView(heading)
+            container.addView(header)
+        }
+        editorHeader(drawEditor, "Creative Graffiti")
+        editorHeader(gifEditor, "Creative Animation")
+        editorHeader(textEditor, "Text")
+        editorHeader(pictureEditor, "Picture")
+
+        var page = homePage
+
+        // Home hero: the display on the wall (stock home screen) + connection/power row.
+        val heroCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBackground(18, COLOR_CARD)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        val heroLabel = TextView(this).apply {
+            text = "YOUR DISPLAY"
+            textSize = 11f
+            setTypeface(Typeface.DEFAULT_BOLD)
+            setTextColor(COLOR_ACCENT_LIGHT)
+        }
+        heroCard.addView(heroLabel)
+        panelPreviewView = PanelPreviewView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(170)
+            ).apply { topMargin = dp(8) }
+        }
+        heroCard.addView(panelPreviewView)
+        val powerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        deviceCardText = TextView(this).apply {
+            text = "Not connected"
+            textSize = 15f
+            setTypeface(Typeface.DEFAULT_BOLD)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        powerRow.addView(deviceCardText)
+        var powerIsOn = false
+        val powerButton = Button(this).apply {
+            text = "Power OFF"
+            isAllCaps = false
+            textSize = 13f
+            background = gradientBackground(14)
+            setTextColor(Color.WHITE)
+            setOnClickListener {
+                powerIsOn = !powerIsOn
+                val on = powerIsOn
+                text = if (on) "Power ON" else "Power OFF"
+                sendCommandUi(Protocol.screenOnOffCommand(on), if (on) "Screen on." else "Screen off.")
+            }
+        }
+        powerRow.addView(powerButton)
+        heroCard.addView(powerRow)
+        homePage.addView(heroCard)
+
+        // Rhythm tab hero preview (rainbow pattern until frames are sent).
+        val rhythmPreview = PanelPreviewView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(190))
+        }
+        rhythmPage.addView(rhythmPreview)
 
         // ---- connection ----
         section(page, "Connection")
@@ -176,8 +367,78 @@ class MainActivity : Activity() {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>) {}
         })
 
-        // ---- display settings ----
-        section(page, "Display settings")
+        // Quick-action grid like the stock home screen: 3x3 neon tiles that open
+        // the editor screens (Graffiti/Animation/Text/Picture) or jump to a tab.
+        section(page, "Quick actions")
+        val gridCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBackground(18, COLOR_CARD)
+            setPadding(dp(10), dp(12), dp(10), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        }
+        fun quickTile(row: LinearLayout, labelText: String, iconRes: Int, onClick: () -> Unit) {
+            val tile = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    intArrayOf(Color.rgb(42, 36, 102), Color.rgb(20, 18, 54)),
+                ).apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(14).toFloat()
+                    setStroke(dp(1), Color.rgb(96, 78, 220))
+                }
+                setPadding(dp(6), dp(12), dp(6), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                ).apply {
+                    leftMargin = dp(4); rightMargin = dp(4)
+                }
+                val icon = ImageView(this@MainActivity).apply {
+                    setImageResource(iconRes)
+                    layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+                }
+                val caption = TextView(this@MainActivity).apply {
+                    text = labelText
+                    textSize = 12f
+                    setTextColor(Color.rgb(226, 232, 255))
+                    setPadding(0, dp(6), 0, 0)
+                }
+                addView(icon)
+                addView(caption)
+                setOnClickListener { onClick() }
+            }
+            row.addView(tile)
+        }
+        fun gridRow(): LinearLayout {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
+            }
+            gridCard.addView(row)
+            return row
+        }
+        val gridRow1 = gridRow()
+        quickTile(gridRow1, "Graffiti", R.drawable.ic_pencil) { showEditor(editorScrolls[0]) }
+        quickTile(gridRow1, "Animation", R.drawable.ic_play) { showEditor(editorScrolls[1]) }
+        quickTile(gridRow1, "Text", R.drawable.ic_text) { showEditor(editorScrolls[2]) }
+        val gridRow2 = gridRow()
+        quickTile(gridRow2, "Alarm clock", R.drawable.ic_alarm) { showTab(1) }
+        quickTile(gridRow2, "Countdown", R.drawable.ic_hourglass) { showTab(1) }
+        quickTile(gridRow2, "Stopwatch", R.drawable.ic_stopwatch) { showTab(1) }
+        val gridRow3 = gridRow()
+        quickTile(gridRow3, "Scoreboard", R.drawable.ic_scoreboard) { showTab(1) }
+        quickTile(gridRow3, "Picture", R.drawable.ic_image) { showEditor(editorScrolls[3]) }
+        quickTile(gridRow3, "Cloud", R.drawable.ic_cloud) { showTab(2) }
+        page.addView(gridCard)
+
+        // ---- display settings (Settings tab, like the stock app's gear page) ----
+        page = settingsPage
+        section(page, "Display & device")
         addSlider(page, "brightness", "Brightness % (5–100)", 5, 100, 80, percent = true, onStop = { v ->
             sendCommandUi(Protocol.brightnessCommand(v), "Brightness $v% sent.")
         })
@@ -228,6 +489,7 @@ class MainActivity : Activity() {
         presetButton(presets, "Cool") { setCorrection(95, 100, 110, 100, 100) }
 
         // ---- color + effects ----
+        page = modelPage
         section(page, "Color & effects")
         for ((key, name) in listOf("color_r" to "Red", "color_g" to "Green", "color_b" to "Blue")) {
             addSlider(page, key, name, 0, 255, 255) { updateColorDependent() }
@@ -327,6 +589,7 @@ class MainActivity : Activity() {
         }
 
         // ---- text ----
+        page = textEditor
         section(page, "Text")
         val textInput = EditText(this).apply {
             hint = "Text to show"
@@ -376,7 +639,8 @@ class MainActivity : Activity() {
         }
 
         // ---- music ----
-        section(page, "Music sync")
+        page = rhythmPage
+        section(page, "Music rhythm")
         label(page, "Device microphone scene (the panel reacts to sound on its own; show the clock to leave this mode)")
         addSlider(page, "mic_scene", "Scene (1–4 in the stock app)", 1, 4, 1)
         addSlider(page, "mic_sens", "Sensitivity %", 0, 100, 50, percent = true)
@@ -392,6 +656,7 @@ class MainActivity : Activity() {
         }
 
         // ---- GIF animation ----
+        page = gifEditor
         section(page, "GIF animation")
         gifStatusText = TextView(this).apply {
             text = "No GIF chosen yet."
@@ -453,6 +718,7 @@ class MainActivity : Activity() {
         }
 
         // ---- alarm ----
+        page = modelPage
         section(page, "Alarm")
         label(
             page,
@@ -543,6 +809,7 @@ class MainActivity : Activity() {
         }
 
         // ---- picture ----
+        page = pictureEditor
         section(page, "Picture")
         button(page, "Choose a picture") {
             val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
@@ -611,6 +878,7 @@ class MainActivity : Activity() {
         }
 
         // ---- cloud gallery ----
+        page = cloudTabPage
         section(page, "Cloud gallery (vendor animations)")
         label(page, "Animations from the vendor server for this panel size. They are downloaded, color-balanced like a GIF, and sent to the panel. The server is rate-limited, so fetching waits a second between requests.")
         val cloudCategorySpinner = spinner(page, CloudGallery.CATEGORIES.map { it.second }, 0)
@@ -693,6 +961,7 @@ class MainActivity : Activity() {
             }
         }
 
+        page = settingsPage
         section(page, "Device slots (stored pictures/animations)")
         addSlider(page, "clear_slot", "Slot to clear", 0, 11, 0)
         button(page, "Clear selected slot") {
@@ -703,6 +972,7 @@ class MainActivity : Activity() {
         }
 
         // ---- drawing ----
+        page = drawEditor
         section(page, "Draw (graffiti)")
         label(page, "Draw with the color above (already balanced). Eraser sends black pixels for what you erase.")
         val sizeNow = currentScreenSize()
@@ -745,16 +1015,22 @@ class MainActivity : Activity() {
             }
         }
 
+        page = settingsPage
+        val appVersion = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.1.0"
+        } catch (e: Exception) {
+            "0.1.0"
+        }
         label(
             page,
-            "\nGIF animation, alarm pictures and the vendor cloud gallery are included above. " +
+            "\nSettings above: brightness, power, flip (upside down), freeze, eco mode " +
+                "(energy saving), reset, color balancing and the device slots. " +
                 "Next: a live phone-microphone rhythm loop, schedules and widgets. " +
-                "Protocol: docs/DEVICE-PROTOCOL.md of the Python library this app is ported from (GPL-3.0)."
+                "Protocol: docs/DEVICE-PROTOCOL.md of the Python library this app is ported from (GPL-3.0). " +
+                "App version $appVersion."
         )
 
-        val scroll = android.widget.ScrollView(this)
-        scroll.addView(page)
-        setContentView(scroll)
+        setContentView(root)
 
         ensureBlePermissions()
         updateColorDependent()
@@ -769,6 +1045,29 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
+    private fun tabPage(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(12), dp(16), dp(28))
+        setBackgroundColor(COLOR_BACKGROUND)
+    }
+
+    private fun cardBackground(radiusDp: Int, fillColor: Int): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(fillColor)
+            setStroke(dp(1), COLOR_CARD_STROKE)
+        }
+
+    private fun gradientBackground(radiusDp: Int): GradientDrawable =
+        GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(Color.rgb(107, 62, 255), Color.rgb(190, 60, 220)),
+        ).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+        }
+
     private fun setStatus(message: String) {
         runOnUiThread {
             if (::statusText.isInitialized) statusText.text = message
@@ -778,9 +1077,10 @@ class MainActivity : Activity() {
     private fun section(parent: LinearLayout, title: String) {
         val view = TextView(this).apply {
             text = title
-            textSize = 19f
+            textSize = 18f
             setTypeface(Typeface.DEFAULT_BOLD)
-            setPadding(0, dp(20), 0, dp(4))
+            setTextColor(COLOR_ACCENT_LIGHT)
+            setPadding(0, dp(22), 0, dp(6))
         }
         parent.addView(view)
     }
@@ -789,6 +1089,7 @@ class MainActivity : Activity() {
         val view = TextView(this).apply {
             this.text = text
             textSize = 13f
+            setTextColor(COLOR_TEXT_SECONDARY)
             setPadding(0, dp(4), 0, dp(2))
         }
         parent.addView(view)
@@ -797,9 +1098,15 @@ class MainActivity : Activity() {
     private fun button(parent: LinearLayout, text: String, onClick: () -> Unit): Button {
         val view = Button(this).apply {
             this.text = text
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            background = cardBackground(12, COLOR_CARD)
+            minimumHeight = dp(48)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
+            ).apply { topMargin = dp(8) }
             setOnClickListener { onClick() }
         }
         parent.addView(view)
@@ -810,6 +1117,11 @@ class MainActivity : Activity() {
         val view = Button(this).apply {
             this.text = text
             textSize = 11f
+            isAllCaps = false
+            setTextColor(COLOR_ACCENT_LIGHT)
+            background = cardBackground(10, COLOR_SLIDER_CARD)
+            minimumWidth = 0
+            setPadding(dp(4), dp(6), dp(4), dp(6))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { onClick() }
         }
@@ -819,6 +1131,9 @@ class MainActivity : Activity() {
     private fun checkbox(parent: LinearLayout, text: String, initial: Boolean): CheckBox {
         val view = CheckBox(this).apply {
             this.text = text
+            textSize = 14f
+            setTextColor(Color.rgb(226, 232, 255))
+            buttonTintList = ColorStateList.valueOf(COLOR_ACCENT)
             isChecked = initial
         }
         parent.addView(view)
@@ -831,9 +1146,11 @@ class MainActivity : Activity() {
                 setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
             }
             setSelection(initial)
+            background = cardBackground(10, COLOR_SLIDER_CARD)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+            ).apply { topMargin = dp(4) }
         }
         parent.addView(view)
         return view
@@ -852,21 +1169,32 @@ class MainActivity : Activity() {
     ): SeekBar {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(4), 0, dp(2))
+            background = cardBackground(12, COLOR_SLIDER_CARD)
+            setPadding(dp(12), dp(8), dp(12), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
         }
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val nameView = TextView(this).apply {
             text = labelText
             textSize = 14f
+            setTextColor(Color.rgb(226, 232, 255))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val valueView = TextView(this).apply { textSize = 14f }
+        val valueView = TextView(this).apply {
+            textSize = 14f
+            setTypeface(Typeface.DEFAULT_BOLD)
+            setTextColor(COLOR_ACCENT_LIGHT)
+        }
         fun valueText(v: Int) = if (percent) "$v%" else "$v"
         valueView.text = valueText(initial)
         header.addView(nameView)
         header.addView(valueView)
 
         val seek = SeekBar(this).apply {
+            progressTintList = ColorStateList.valueOf(COLOR_ACCENT)
+            thumbTintList = ColorStateList.valueOf(COLOR_ACCENT_LIGHT)
             max = maxValue - minValue
             progress = (initial - minValue).coerceIn(0, maxValue - minValue)
             layoutParams = LinearLayout.LayoutParams(
@@ -968,6 +1296,7 @@ class MainActivity : Activity() {
         previewBitmap?.recycle()
         previewBitmap = corrected
         previewImage.setImageBitmap(corrected)
+        if (::panelPreviewView.isInitialized) panelPreviewView.setBitmap(corrected)
     }
 
     private fun sendCommandUi(data: ByteArray, successMessage: String) {
@@ -1088,5 +1417,16 @@ class MainActivity : Activity() {
         private const val REQUEST_IMAGE = 41
         private const val REQUEST_BLE_PERMISSIONS = 42
         private const val REQUEST_GIF = 43
+
+        // Stock app palette (from its screenshots): near-black navy background,
+        // indigo cards, violet accent with a purple-to-magenta gradient for selected states.
+        private val COLOR_BACKGROUND = Color.rgb(8, 8, 22)
+        private val COLOR_NAV_BACKGROUND = Color.rgb(10, 10, 26)
+        private val COLOR_CARD = Color.rgb(24, 24, 52)
+        private val COLOR_CARD_STROKE = Color.rgb(52, 52, 110)
+        private val COLOR_ACCENT = Color.rgb(124, 92, 255)
+        private val COLOR_ACCENT_LIGHT = Color.rgb(183, 156, 255)
+        private val COLOR_SLIDER_CARD = Color.rgb(18, 18, 40)
+        private val COLOR_TEXT_SECONDARY = Color.rgb(168, 168, 196)
     }
 }

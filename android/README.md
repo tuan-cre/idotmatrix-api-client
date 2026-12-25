@@ -14,6 +14,11 @@ APKs to the workflow run; pushing a `v*` tag creates a GitHub Release with the
 APK attached for sideloading. If the signing secrets described in the workflow
 are not set, the debug-signed (installable) APK is published.
 
+The UI follows the stock app's structure (from its store screenshots and
+manual): dark navy/violet theme, room-hero device card and 3x3 quick-action
+grid on Home, five bottom tabs (Home, Model, Cloud, Rhythm, Settings), and
+editor screens (Graffiti, Animation, Text, Picture) opened from the grid.
+
 ## Implemented (stock-app parity skeleton)
 
 - BLE scan (`IDM-…`), connect, MTU negotiation, notification/ack handling,
