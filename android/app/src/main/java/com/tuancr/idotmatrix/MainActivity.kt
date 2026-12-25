@@ -10,6 +10,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -31,6 +34,8 @@ import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.sqrt
 
 /**
  * UI modelled on the stock app (from its store screenshots and manual): a dark
@@ -70,6 +75,12 @@ class MainActivity : Activity() {
     private var previewBitmap: Bitmap? = null
     private var gifSourceBytes: ByteArray? = null
     private var gifFrameCount: Int = 0
+
+    private var micRecord: AudioRecord? = null
+
+    @Volatile
+    private var micRunning = false
+    private val micSendBusy = AtomicBoolean(false)
 
     // Countdown remembers the last start time, like the official app / Python module.
     private var lastCountdownMinutes = 0
@@ -654,6 +665,9 @@ class MainActivity : Activity() {
         button(page, "Send one phone-mic rhythm frame") {
             sendCommandUi(Protocol.imageRhythmCommand(sliderValue("rhythm_level")), "Rhythm frame sent.")
         }
+        label(page, "Live: the phone microphone measures loudness about every 60 ms (like the stock app) and sends it to the panel. Frames are dropped while a send is still in flight, so it cannot flood the BLE link.")
+        button(page, "Start live phone mic rhythm") { startMicRhythm() }
+        button(page, "Stop phone mic rhythm") { stopMicRhythm() }
 
         // ---- GIF animation ----
         page = gifEditor
@@ -1025,7 +1039,7 @@ class MainActivity : Activity() {
             page,
             "\nSettings above: brightness, power, flip (upside down), freeze, eco mode " +
                 "(energy saving), reset, color balancing and the device slots. " +
-                "Next: a live phone-microphone rhythm loop, schedules and widgets. " +
+                "Next: schedules and widgets. " +
                 "Protocol: docs/DEVICE-PROTOCOL.md of the Python library this app is ported from (GPL-3.0). " +
                 "App version $appVersion."
         )
@@ -1037,6 +1051,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        stopMicRhythm(message = null)
         ble.shutdown()
         super.onDestroy()
     }
@@ -1333,6 +1348,12 @@ class MainActivity : Activity() {
         if (requestCode == REQUEST_BLE_PERMISSIONS) {
             val denied = grantResults.any { it != PackageManager.PERMISSION_GRANTED }
             setStatus(if (denied) "Permission denied — scanning/connecting will fail without it." else "Permissions granted. Now tap Scan.")
+        } else if (requestCode == REQUEST_MIC) {
+            val denied = grantResults.any { it != PackageManager.PERMISSION_GRANTED }
+            setStatus(
+                if (denied) "Microphone permission denied — live rhythm needs it."
+                else "Microphone granted. Now tap Start live phone mic rhythm."
+            )
         }
     }
 
@@ -1402,6 +1423,93 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun startMicRhythm() {
+        if (micRunning) {
+            setStatus("Phone mic rhythm is already running.")
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC)
+            setStatus("Allow microphone access, then tap Start again.")
+            return
+        }
+        val sampleRate = 44100
+        val minBuffer = AudioRecord.getMinBufferSize(
+            sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBuffer <= 0) {
+            setStatus("Microphone recording is not supported on this device.")
+            return
+        }
+        val record = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.MIC, sampleRate,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuffer * 2,
+            )
+        } catch (e: Exception) {
+            setStatus("Microphone could not be opened: ${e.message}")
+            return
+        }
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            record.release()
+            setStatus("Microphone could not be initialised on this device.")
+            return
+        }
+        micRecord = record
+        micRunning = true
+        record.startRecording()
+        setStatus("Phone mic rhythm running — make some noise!")
+        Thread {
+            try {
+                val buffer = ShortArray(sampleRate / 16) // about 62 ms of audio per chunk
+                var level = 1
+                while (micRunning) {
+                    val readCount = record.read(buffer, 0, buffer.size)
+                    if (readCount <= 0) continue
+                    var sumSquares = 0.0
+                    for (i in 0 until readCount) {
+                        val sample = buffer[i].toDouble() / 32768.0
+                        sumSquares += sample * sample
+                    }
+                    val rms = sqrt(sumSquares / readCount)
+                    val target = (1 + (rms * 22).toInt()).coerceIn(1, 7)
+                    level = if (target > level) target else maxOf(1, level - 1)
+                    val sendLevel = level
+                    if (micSendBusy.compareAndSet(false, true)) {
+                        ble.io {
+                            try {
+                                if (ble.isConnected && micRunning) {
+                                    ble.sendCommand(Protocol.imageRhythmCommand(sendLevel))
+                                }
+                            } finally {
+                                micSendBusy.set(false)
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // recording stopped concurrently (Stop button / onDestroy) — loop just ends
+            }
+        }.start()
+    }
+
+    private fun stopMicRhythm(message: String? = "Phone mic rhythm stopped.") {
+        micRunning = false
+        val record = micRecord
+        micRecord = null
+        if (record != null) {
+            try {
+                record.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                record.release()
+            } catch (_: Exception) {
+            }
+        }
+        if (message != null) setStatus(message)
+    }
+
     private fun decodeDownscaled(uri: Uri): Bitmap {
         val resolver = contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -1417,6 +1525,7 @@ class MainActivity : Activity() {
         private const val REQUEST_IMAGE = 41
         private const val REQUEST_BLE_PERMISSIONS = 42
         private const val REQUEST_GIF = 43
+        private const val REQUEST_MIC = 44
 
         // Stock app palette (from its screenshots): near-black navy background,
         // indigo cards, violet accent with a purple-to-magenta gradient for selected states.

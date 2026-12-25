@@ -28,7 +28,9 @@ editor screens (Graffiti, Animation, Text, Picture) opened from the grid.
 - Clock styles (with date / 24h flags), countdown, chronograph, scoreboard
 - Fullscreen color, the 7 effects
 - Scrolling text (modes, speed, color modes, 8x16 / 16x32 character cells)
-- Music: device-microphone scenes + phone-mic rhythm frames
+- Music: device-microphone scenes, single phone-mic rhythm frames, and a
+  live loop that measures the phone microphone every ~60 ms and forwards
+  the loudness (1-7) to the panel
 - Pictures: fit/fill/stretch, pixel-art scaling, raw-RGB or PNG upload,
   "show now" or store into the 12 device slots; slot clearing
 - GIF animations: decoded and recomposited by the app's own GIF codec,
@@ -52,9 +54,9 @@ editor screens (Graffiti, Animation, Text, Picture) opened from the grid.
 
 ## Next phases
 
-1. Phone-microphone live rhythm loop (RECORD_AUDIO, loudness every ~60 ms)
-2. Extras chosen after parity: schedules/automations first, then
+1. Extras chosen after parity: schedules/automations first, then
    home-screen widgets and share-to-panel
+2. Hardware verification of every mode on a real 32x32 panel
 
 ## Layout
 
