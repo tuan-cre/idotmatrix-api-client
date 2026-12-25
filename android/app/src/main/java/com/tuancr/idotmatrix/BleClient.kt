@@ -147,7 +147,7 @@ class BleClient(private val context: Context) {
             } catch (_: SecurityException) {
                 record?.deviceName
             }
-            val advertisesService = record?.serviceUuids?.contains(SERVICE_UUID) == true
+            val advertisesService = record?.serviceUuids?.any { it.uuid == SERVICE_UUID } == true
             // Panels advertise as IDM-xxxxxx, but the name can be missing from a scan
             // result when the name permission has not been granted yet — also accept
             // anything advertising the iDotMatrix service.
