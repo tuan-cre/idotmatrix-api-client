@@ -3428,7 +3428,7 @@ class MainActivity : Activity() {
         }
         val category = CloudGallery.CATEGORIES.getOrNull(cloudCategoryPos)?.first ?: return
         val sz = currentScreenSize()
-        // Cached page (from an earlier visit or the background prefetch): instant.
+        // Cached page (from an earlier visit or the background prefetch): instant, no progress bar.
         cloudListCache[cloudListKey(category, pageToFetch, sz.width, sz.height)]?.let { cached ->
             cloudItems = cached.items
             cloudPageNumber = cached.page
@@ -3440,9 +3440,19 @@ class MainActivity : Activity() {
             maybeStartCloudPrefetch()
             return
         }
+        // Not cached — fetch from vendor (rate-limited). Show a brief progress indicator
+        // that auto-hides after a short delay so the UI doesn't jump.
         cloudFetching = true
-        cloudPageLabel?.text = "Fetching…"
+        cloudPageLabel?.text = "Fetching cloud gallery…"
         beginProgress("Fetching cloud gallery…", cancellable = false)
+        // Auto-hide after 3 seconds even if not done, to prevent UI jumping
+        mainHandler.postDelayed({
+            if (cloudFetching) {
+                endProgress()
+                cloudFetching = false
+                cloudPageLabel?.text = "Fetching…"
+            }
+        }, 3000)
         bg {
             try {
                 val result = CloudGallery.listItems(category, sz.width, sz.height, pageToFetch)
@@ -3488,19 +3498,21 @@ class MainActivity : Activity() {
             }
         }
         val src = frame ?: return null
+        // Target 96px square thumbnail, nearest-neighbor to avoid blurriness
         val side = maxOf(src.width, src.height)
-        if (side <= 160) return src
-        val scale = 160f / side
+        val wanted = 96
+        if (side <= wanted) {
+            return src.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        val scale = wanted.toFloat() / side
         val scaled = Bitmap.createScaledBitmap(
-            src, (src.width * scale).toInt().coerceAtLeast(1), (src.height * scale).toInt().coerceAtLeast(1), true
+            src, (src.width * scale).toInt().coerceAtLeast(1), (src.height * scale).toInt().coerceAtLeast(1), false
         )
         if (scaled !== src) src.recycle()
-        // center-square crop so CENTER_CROP fills the tile exactly, corner to corner
-        val sq = 160
-        if (scaled.width == scaled.height) return scaled
-        val cropLeft = ((scaled.width - sq) / 2f).toInt().coerceAtLeast(0)
-        val cropTop = ((scaled.height - sq) / 2f).toInt().coerceAtLeast(0)
-        val cropped = Bitmap.createBitmap(scaled, cropLeft, cropTop, minOf(sq, scaled.width - cropLeft), minOf(sq, scaled.height - cropTop))
+        // Center-square to exactly 96x96
+        val cropLeft = ((scaled.width - wanted) / 2f).toInt().coerceAtLeast(0)
+        val cropTop = ((scaled.height - wanted) / 2f).toInt().coerceAtLeast(0)
+        val cropped = Bitmap.createBitmap(scaled, cropLeft, cropTop, wanted, wanted)
         scaled.recycle()
         return cropped
     }
@@ -3647,6 +3659,55 @@ class MainActivity : Activity() {
         val index = startIndex.coerceIn(0, cloudItems.lastIndex)
         cloudViewerIndex = index
         val item = cloudItems[index]
+        // Use cached GIF frames from the viewer frame cache if available — no re-fetch needed.
+        val cachedFrames = cloudViewerFrameCache.get(item.fileId)
+        if (cachedFrames != null) {
+            // Already have animation frames — just play them
+            val panel = dialogPanel(
+                "Animation #${item.fileId}",
+                "${item.width}x${item.height} · ${cloudItems.size} in this page · tap outside to close",
+            )
+            val previewBox = FrameLayout(this).apply {
+                background = PixelBevelDrawable(Color.rgb(22, 37, 62))
+                clipToOutline = true
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 240)
+                ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) }
+            }
+            val image = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            cloudViewerImage = image
+            previewBox.addView(image)
+            panel.addView(previewBox)
+
+            val navRow = horizontalRow(this, 6)
+            panel.addView(navRow)
+            stackedButton(navRow, this, "‹ Prev", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
+                showCloudItemViewer((cloudViewerIndex - 1 + cloudItems.size) % cloudItems.size)
+            }
+            stackedButton(navRow, this, "Next ›", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
+                showCloudItemViewer((cloudViewerIndex + 1) % cloudItems.size)
+            }
+            val actionRow = horizontalRow(this, 6)
+            panel.addView(actionRow)
+            stackedButton(actionRow, this, "Send…", fill = PixelTheme.GREEN_DARK, weight = 1f) {
+                val current = cloudItems.getOrNull(cloudViewerIndex) ?: return@stackedButton
+                showCloudItemActions(current)
+            }
+            stackedButton(actionRow, this, "Save to My Material", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
+                saveCloudItemToLibrary(item)
+            }
+
+            showOverlay(panel)
+            playCloudFrames(image, cachedFrames, 0)
+            return
+        }
+
+        // Fall through: need to load the GIF frames (first time or cache miss)
         val panel = dialogPanel(
             "Animation #${item.fileId}",
             "${item.width}x${item.height} · ${cloudItems.size} in this page · tap outside to close",
@@ -4532,41 +4593,43 @@ class MainActivity : Activity() {
         override fun getItemId(position: Int): Long = cloudItems[position].fileId
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val item = cloudItems[position]
-            val tile = FrameLayout(this@MainActivity).apply {
-                background = PixelBevelDrawable(Color.rgb(22, 37, 62))
-                clipToOutline = true
-                // GridView items cannot use MATCH_PARENT height (it collapses to
-                // wrap-content); an explicit height keeps tiles square-ish.
-                layoutParams = AbsListView.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 96)
-                )
-            }
-            val placeholder = PixelIconView(this@MainActivity).apply {
-                icon = "cloud"
-                tint = Color.argb(130, 255, 255, 255)
-                layoutParams = FrameLayout.LayoutParams(
-                    PixelTheme.dp(this@MainActivity, 26), PixelTheme.dp(this@MainActivity, 26), Gravity.CENTER
-                )
-            }
-            tile.addView(placeholder)
-            val thumb = cloudThumbCache.get(item.fileId) ?: loadCloudThumbFromDisk(item.fileId)
-            if (thumb != null) {
-                placeholder.visibility = View.GONE
-                val image = ImageView(this@MainActivity).apply {
-                    setImageBitmap(thumb)
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                }
-                tile.addView(image)
-                tile.clipToOutline = true
-            }
-            tile.contentDescription = "Animation ${item.fileId}, ${item.width}x${item.height}"
-            tile.setOnClickListener { showCloudItemViewer(position) }
-            return tile
+        val item = cloudItems[position]
+        val tile = FrameLayout(this@MainActivity).apply {
+            background = PixelBevelDrawable(Color.rgb(22, 37, 62))
+            clipToOutline = true
+            layoutParams = AbsListView.LayoutParams(
+                PixelTheme.dp(this@MainActivity, 96), PixelTheme.dp(this@MainActivity, 96)
+            )
         }
+        val placeholder = PixelIconView(this@MainActivity).apply {
+            icon = "cloud"
+            tint = Color.argb(130, 255, 255, 255)
+            layoutParams = FrameLayout.LayoutParams(
+                PixelTheme.dp(this@MainActivity, 26), PixelTheme.dp(this@MainActivity, 26), Gravity.CENTER
+            )
+        }
+        tile.addView(placeholder)
+        val thumb = cloudThumbCache.get(item.fileId) ?: loadCloudThumbFromDisk(item.fileId)
+        if (thumb != null) {
+            placeholder.visibility = View.GONE
+            val image = ImageView(this@MainActivity).apply {
+                setImageBitmap(thumb)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = FrameLayout.LayoutParams(
+                    PixelTheme.dp(this@MainActivity, 72), PixelTheme.dp(this@MainActivity, 72),
+                    Gravity.CENTER
+                )
+            }
+            tile.addView(image)
+            tile.clipToOutline = true
+        } else {
+            // No cached thumbnail yet — show placeholder until prefetch fills in
+            tile.clipToOutline = true
+        }
+        tile.contentDescription = "Animation ${item.fileId}, ${item.width}x${item.height}"
+        tile.setOnClickListener { showCloudItemViewer(position) }
+        return tile
+    }
     }
 
     private inner class SlotsAdapter : BaseAdapter() {
