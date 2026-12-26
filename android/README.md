@@ -18,7 +18,11 @@ Since v0.6.0 the UI is a clean light blue/white glass design drawn entirely in
 code (no image assets): a soft sky gradient background, translucent rounded
 glass cards and pills, blue accents and primary buttons, clean line icons,
 a floating glass bottom navigation bar, frosted dialog panels, a rounded dark
-LED preview, and always-visible status + upload progress with Cancel. The five
+LED preview, and always-visible status + upload progress with Cancel.
+Sizes and spacing were compacted in v0.7.0, and the app now self-updates from
+its GitHub releases (a banner appears when a newer release exists; Settings →
+Updates checks on demand; the APK is downloaded, checksum-verified, checked
+against the installed signing certificate, then handed to the system installer). The five
 tabs remain Home / Model / Cloud / Rhythm / Settings; editors (Graffiti,
 Animation, Text, Picture) and tools (Clock & Timers, Color & Effects, Alarms,
 Device Slots) open as full-screen sub-screens. Screens are built lazily once
@@ -50,7 +54,9 @@ thread.
 - Alarms: picture/GIF behind the 24-byte alarm header, weekday repeats,
   ring duration and buzzer; disabling an alarm
 - Cloud gallery: the vendor's animation list (signed/encrypted API, rate
-  limited), downloaded, balanced per frame, and sent like any GIF
+  limited), shown as a grid of live GIF preview thumbnails as soon as the page
+  loads (cached, color-balanced on send), downloaded, balanced per frame, and
+  sent like any GIF
 - Drawing (graffiti): pixel canvas, eraser, grouped per-color sends
 
 ## Extra beyond the stock app

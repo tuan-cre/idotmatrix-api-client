@@ -103,14 +103,25 @@ jobs:
             KIND="debug-signed build (no signing secrets configured)"
           fi
           cp "$SRC" "dist/idotmatrix-android-${TAG}.apk"
+          VERSION_CODE=$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' android/app/build.gradle.kts | head -1)
+          VERSION_NAME=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -1)
+          SHA=$(sha256sum "$SRC" | cut -d' ' -f1)
+          SIZE=$(stat -c%s "$SRC")
+          NOTES=$(git log -1 --pretty=%s | sed 's/\\/\\\\/g; s/"/\\"/g')
+          printf '{"versionCode":%s,"versionName":"%s","apk":"idotmatrix-android-%s.apk","sha256":"%s","size":%s,"notes":"%s"}\n' \
+            "$VERSION_CODE" "$VERSION_NAME" "$TAG" "$SHA" "$SIZE" "$NOTES" > dist/version.json
+          cat dist/version.json
           echo "path=dist/idotmatrix-android-${TAG}.apk" >> "$GITHUB_OUTPUT"
+          echo "manifest=dist/version.json" >> "$GITHUB_OUTPUT"
           echo "APK for the release: ${SRC} (${KIND})"
 
       - name: Create GitHub Release with the APK (tags only)
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ steps.asset.outputs.path }}
+          files: |
+            ${{ steps.asset.outputs.path }}
+            ${{ steps.asset.outputs.manifest }}
           generate_release_notes: true
           fail_on_unmatched_files: true
         env:

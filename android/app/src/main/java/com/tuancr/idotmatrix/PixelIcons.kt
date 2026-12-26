@@ -211,6 +211,11 @@ object PixelIcons {
                 c.line(s, 12f, 19.5f, 12f, 22f)
                 c.line(s, 8.5f, 22f, 15.5f, 22f)
             }
+            "refresh" -> {
+                val p = Path().apply { addArc(RectF(4.5f, 4.5f, 19.5f, 19.5f), -55f, 300f) }
+                c.drawPath(p, s)
+                c.poly(s, 15.2f, 3.6f, 19.8f, 8.2f, 14.2f, 9.2f)
+            }
             "upload" -> {
                 c.line(s, 12f, 16f, 12f, 4f)
                 c.poly(s, 7.5f, 8.5f, 12f, 4f, 16.5f, 8.5f)

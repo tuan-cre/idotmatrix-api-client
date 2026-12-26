@@ -24,6 +24,10 @@
     <!-- live phone-microphone rhythm mode (Rhythm tab) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- In-app self-update: opens the system installer for a downloaded APK
+         (the user still confirms the install in the system dialog). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <uses-feature
         android:name="android.hardware.bluetooth_le"
         android:required="false" />
@@ -46,5 +50,11 @@
             </intent-filter>
         </activity>
 
+        <!-- Serves the downloaded update APK from cache/updates to the installer. -->
+        <provider
+            android:name=".UpdateProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

@@ -95,6 +95,16 @@ class MainActivity : Activity() {
     private var pillDotView: View? = null
     private var pillTextView: TextView? = null
     private var statusTextView: TextView? = null
+    private var updateBanner: LinearLayout? = null
+    private var updateBannerText: TextView? = null
+    private var updateStatusView: TextView? = null
+    private var updateCheckButton: PixelButton? = null
+    private var pendingUpdateInfo: AppUpdate.Info? = null
+    private var updateChecking = false
+    private var updateDownloading = false
+    private var pendingInstallApk: File? = null
+    private var awaitingInstallPermission = false
+    private var updateAutoChecked = false
     private var progressContainer: LinearLayout? = null
     private var progressLabelView: TextView? = null
     private var progressView: PixelProgressView? = null
@@ -166,6 +176,7 @@ class MainActivity : Activity() {
     // ---- library (Model) ----
     private var libraryGrid: GridView? = null
     private var libraryCountText: TextView? = null
+    private var libraryEmptyText: TextView? = null
     private val libraryChips = mutableListOf<PixelChip>()
     private var libraryFilter = "ALL"
     private var libraryItems: List<File> = emptyList()
@@ -176,7 +187,7 @@ class MainActivity : Activity() {
     }
 
     // ---- cloud ----
-    private var cloudListView: ListView? = null
+    private var cloudGridView: GridView? = null
     private var cloudPageLabel: TextView? = null
     private val cloudChips = mutableListOf<PixelChip>()
     private var cloudItems: List<CloudGallery.Item> = emptyList()
@@ -184,7 +195,16 @@ class MainActivity : Activity() {
     private var cloudTotalPages = 1
     private var cloudCategoryPos = 0
     private var cloudFetching = false
+    private var cloudAutoTried = false
     private var cloudAdapter: CloudAdapter? = null
+    private var cloudThumbGeneration = 0
+    private val cloudThumbCache = object : LruCache<Long, Bitmap>(48 * 1024) {
+        override fun sizeOf(key: Long, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+    private val cloudRawCache = object : LruCache<Long, ByteArray>(4 * 1024 * 1024) {
+        override fun sizeOf(key: Long, value: ByteArray): Int = (value.size / 1024).coerceAtLeast(1)
+    }
+    private val cloudPreviewExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "cloud-preview") }
 
     // ---- rhythm / player / mic ----
     private var rhythmPreview: PanelPreviewView? = null
@@ -384,8 +404,8 @@ class MainActivity : Activity() {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            val p = PixelTheme.dp(this@MainActivity, 16)
-            setPadding(p, PixelTheme.dp(this@MainActivity, 6), p, PixelTheme.dp(this@MainActivity, 2))
+            val p = PixelTheme.dp(this@MainActivity, 12)
+            setPadding(p, PixelTheme.dp(this@MainActivity, 4), p, PixelTheme.dp(this@MainActivity, 2))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
@@ -393,11 +413,11 @@ class MainActivity : Activity() {
         backButtonView = pixelIconButton(this, "back", "Back") { goBack() }.apply {
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
-                PixelTheme.dp(this@MainActivity, 44), PixelTheme.dp(this@MainActivity, 44)
+                PixelTheme.dp(this@MainActivity, 40), PixelTheme.dp(this@MainActivity, 40)
             ).apply { rightMargin = PixelTheme.dp(this@MainActivity, 4) }
         }
         header.addView(backButtonView)
-        headerTitleView = pixelText(this, "iDotMatrix Studio", 22f, PixelTheme.TEXT, bold = true).apply {
+        headerTitleView = pixelText(this, "iDotMatrix Studio", 20f, PixelTheme.TEXT, bold = true).apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -408,34 +428,35 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = pixelBevelStateList(PixelTheme.PANEL)
-            val pp = PixelTheme.dp(this@MainActivity, 11)
-            setPadding(pp, PixelTheme.dp(this@MainActivity, 7), pp, PixelTheme.dp(this@MainActivity, 7))
+            val pp = PixelTheme.dp(this@MainActivity, 10)
+            setPadding(pp, PixelTheme.dp(this@MainActivity, 6), pp, PixelTheme.dp(this@MainActivity, 6))
             isClickable = true
             contentDescription = "Connection status — tap to open connection"
             setOnClickListener { showTab(0) }
         }
         pillDotView = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                PixelTheme.dp(this@MainActivity, 9), PixelTheme.dp(this@MainActivity, 9)
-            ).apply { rightMargin = PixelTheme.dp(this@MainActivity, 6) }
+                PixelTheme.dp(this@MainActivity, 8), PixelTheme.dp(this@MainActivity, 8)
+            ).apply { rightMargin = PixelTheme.dp(this@MainActivity, 5) }
         }
         pill.addView(pillDotView)
         pillTextView = pixelText(this, "OFFLINE", 11f, PixelTheme.TEXT_MUTED, bold = true)
         pill.addView(pillTextView)
         header.addView(pill)
         shell.addView(header)
+        shell.addView(buildUpdateBanner())
 
         // status strip (always visible, compact single/two-line feedback)
         statusTextView = pixelText(this, "Not connected. Open Home, tap Scan, then tap your panel.", 12f, PixelTheme.TEXT_MUTED).apply {
             background = PixelBevelDrawable(PixelTheme.PANEL)
-            val p = PixelTheme.dp(this@MainActivity, 14)
-            setPadding(p, PixelTheme.dp(this@MainActivity, 9), p, PixelTheme.dp(this@MainActivity, 9))
+            val p = PixelTheme.dp(this@MainActivity, 12)
+            setPadding(p, PixelTheme.dp(this@MainActivity, 7), p, PixelTheme.dp(this@MainActivity, 7))
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             setLineSpacing(0f, 1.12f)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) ; leftMargin = PixelTheme.dp(this@MainActivity, 16); rightMargin = PixelTheme.dp(this@MainActivity, 16) }
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) ; leftMargin = PixelTheme.dp(this@MainActivity, 12); rightMargin = PixelTheme.dp(this@MainActivity, 12) }
         }
         shell.addView(statusTextView)
 
@@ -444,11 +465,11 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = PixelBevelDrawable(PixelTheme.PANEL)
-            val p = PixelTheme.dp(this@MainActivity, 12)
-            setPadding(p, PixelTheme.dp(this@MainActivity, 8), p, PixelTheme.dp(this@MainActivity, 8))
+            val p = PixelTheme.dp(this@MainActivity, 10)
+            setPadding(p, PixelTheme.dp(this@MainActivity, 6), p, PixelTheme.dp(this@MainActivity, 6))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8); leftMargin = PixelTheme.dp(this@MainActivity, 16); rightMargin = PixelTheme.dp(this@MainActivity, 16) }
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6); leftMargin = PixelTheme.dp(this@MainActivity, 12); rightMargin = PixelTheme.dp(this@MainActivity, 12) }
             visibility = View.GONE
         }
         progressLabelView = pixelText(this, "", 12f, PixelTheme.ACCENT, bold = true).apply {
@@ -487,28 +508,28 @@ class MainActivity : Activity() {
         hotbar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = PixelBevelDrawable(PixelTheme.PANEL)
-            val p = PixelTheme.dp(this@MainActivity, 8)
-            setPadding(p, PixelTheme.dp(this@MainActivity, 6), p, PixelTheme.dp(this@MainActivity, 6))
+            val p = PixelTheme.dp(this@MainActivity, 6)
+            setPadding(p, PixelTheme.dp(this@MainActivity, 4), p, PixelTheme.dp(this@MainActivity, 4))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
                 leftMargin = PixelTheme.dp(this@MainActivity, 12)
                 rightMargin = PixelTheme.dp(this@MainActivity, 12)
-                bottomMargin = PixelTheme.dp(this@MainActivity, 6)
-                topMargin = PixelTheme.dp(this@MainActivity, 4)
+                bottomMargin = PixelTheme.dp(this@MainActivity, 4)
+                topMargin = PixelTheme.dp(this@MainActivity, 2)
             }
         }
         for ((index, def) in TAB_DEFS.withIndex()) {
             val slot = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    leftMargin = PixelTheme.dp(this@MainActivity, 3)
-                    rightMargin = PixelTheme.dp(this@MainActivity, 3)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                    leftMargin = PixelTheme.dp(this@MainActivity, 2)
+                    rightMargin = PixelTheme.dp(this@MainActivity, 2)
                 }
                 setPadding(
-                    PixelTheme.dp(this@MainActivity, 4), PixelTheme.dp(this@MainActivity, 7),
-                    PixelTheme.dp(this@MainActivity, 4), PixelTheme.dp(this@MainActivity, 7),
+                    PixelTheme.dp(this@MainActivity, 2), PixelTheme.dp(this@MainActivity, 5),
+                    PixelTheme.dp(this@MainActivity, 2), PixelTheme.dp(this@MainActivity, 5),
                 )
                 isClickable = true
                 isFocusable = true
@@ -520,15 +541,16 @@ class MainActivity : Activity() {
                 icon = def.third
                 tint = PixelTheme.TEXT_MUTED
                 layoutParams = LinearLayout.LayoutParams(
-                    PixelTheme.dp(this@MainActivity, 23), PixelTheme.dp(this@MainActivity, 23)
+                    PixelTheme.dp(this@MainActivity, 19), PixelTheme.dp(this@MainActivity, 19)
                 )
             }
             slot.addView(iconView)
             val shortLabel = HOTBAR_LABELS.getOrElse(index) { def.second }
-            val label = pixelText(this, shortLabel, 11f, PixelTheme.TEXT_MUTED, bold = true).apply {
+            val label = pixelText(this, shortLabel, 10f, PixelTheme.TEXT_MUTED, bold = true).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                setPadding(0, PixelTheme.dp(this@MainActivity, 3), 0, 0)
+                setPadding(0, 0, 0, 0)
+                includeFontPadding = false
             }
             slot.addView(label)
             hotbarSlots.add(slot)
@@ -555,6 +577,12 @@ class MainActivity : Activity() {
         val startTab = prefs.getInt("last_tab", 0).coerceIn(0, TAB_DEFS.size - 1)
         showTab(startTab)
         refreshConnectionUi()
+        mainHandler.postDelayed({
+            if (!updateAutoChecked) {
+                updateAutoChecked = true
+                checkForAppUpdate(silent = true)
+            }
+        }, 1500)
 
         // Demo mode connects itself; a real display auto-reconnects only if enabled.
         if (ble.isDemo) {
@@ -654,6 +682,18 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (awaitingInstallPermission) {
+            awaitingInstallPermission = false
+            if (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()) {
+                pendingInstallApk?.takeIf { it.exists() }?.let { launchUpdateInstaller(it) }
+            } else {
+                setStatus("Install permission was not granted.")
+            }
+        }
+    }
+
     override fun onBackPressed() {
         if (overlayRoot.childCount > 0) {
             dismissOverlay()
@@ -731,6 +771,10 @@ class MainActivity : Activity() {
 
     private fun onScreenShown(id: String) {
         when (id) {
+            SCREEN_CLOUD -> if (!cloudAutoTried && cloudItems.isEmpty() && !cloudFetching) {
+                cloudAutoTried = true
+                fetchCloudPage(1)
+            }
             SCREEN_MODEL -> refreshLibrary()
             SCREEN_GRAFFITI -> ensureDrawingSize()
             SCREEN_ALARMS -> alarmSourceLabel?.text = alarmSourceText()
@@ -836,6 +880,217 @@ class MainActivity : Activity() {
     }
 
     // ------------------------------------------------------------------ dialogs
+
+    // ------------------------------------------------------------------ app update
+
+    private fun buildUpdateBanner(): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = pixelBevelStateList(PixelTheme.PANEL, snow = false, snowSeed = nextSnowSeed())
+            val p = PixelTheme.dp(this@MainActivity, 10)
+            setPadding(p, PixelTheme.dp(this@MainActivity, 6), p, PixelTheme.dp(this@MainActivity, 6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                leftMargin = PixelTheme.dp(this@MainActivity, 12)
+                rightMargin = PixelTheme.dp(this@MainActivity, 12)
+                topMargin = PixelTheme.dp(this@MainActivity, 6)
+            }
+            visibility = View.GONE
+            isClickable = true
+            contentDescription = "App update available"
+            setOnClickListener { pendingUpdateInfo?.let { promptUpdate(it) } }
+        }
+        row.addView(PixelIconView(this).apply {
+            icon = "download"
+            tint = PixelTheme.ACCENT
+            layoutParams = LinearLayout.LayoutParams(
+                PixelTheme.dp(this@MainActivity, 18), PixelTheme.dp(this@MainActivity, 18)
+            ).apply { rightMargin = PixelTheme.dp(this@MainActivity, 8) }
+        })
+        updateBannerText = pixelText(this, "Update available", 12.5f, PixelTheme.TEXT, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        row.addView(updateBannerText)
+        val action = PixelButton(this).apply {
+            text = "Update"
+            contentDescription = "Update the app"
+            setSlim()
+            setStyle(PixelTheme.GREEN_DARK)
+            minHeight = PixelTheme.dp(this@MainActivity, 34)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { pendingUpdateInfo?.let { promptUpdate(it) } }
+        }
+        row.addView(action)
+        updateBanner = row
+        return row
+    }
+
+    private fun installedVersionCode(): Long = try {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+    } catch (_: Exception) {
+        0L
+    }
+
+    private fun installedVersionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+    } catch (_: Exception) {
+        "?"
+    }
+
+    private fun checkForAppUpdate(silent: Boolean) {
+        if (updateChecking) return
+        updateChecking = true
+        if (!silent) updateStatusView?.text = "Checking for updates…"
+        bg {
+            val result = runCatching {
+                AppUpdate.check(installedVersionCode(), installedVersionName())
+            }
+            runOnUiThread {
+                updateChecking = false
+                val version = installedVersionName()
+                result.onSuccess { info ->
+                    pendingUpdateInfo = info
+                    if (info != null) {
+                        updateBanner?.visibility = View.VISIBLE
+                        updateBannerText?.text = "Version ${info.versionName} available"
+                        updateStatusView?.text = "Update ${info.versionName} available"
+                    } else {
+                        updateBanner?.visibility = View.GONE
+                        updateStatusView?.text = "Up to date · $version"
+                    }
+                }.onFailure { e ->
+                    if (!silent) updateStatusView?.text = "Could not check for updates: ${e.message}"
+                }
+            }
+        }
+    }
+
+    private fun promptUpdate(info: AppUpdate.Info) {
+        val panel = dialogPanel("Update to ${info.versionName}")
+        val notes = info.notes?.trim()
+        panel.addView(pixelBody(
+            this,
+            if (!notes.isNullOrEmpty()) notes else "Download the latest app and install it over this version.",
+            12.5f, PixelTheme.TEXT_MUTED,
+        ).apply { setPadding(0, PixelTheme.dp(this@MainActivity, 4), 0, PixelTheme.dp(this@MainActivity, 2)) })
+        val row = horizontalRow(this, 8)
+        panel.addView(row)
+        stackedButton(row, this, "Later", fill = PixelTheme.PANEL_DARK, snow = false, weight = 1f) { dismissOverlay() }
+        stackedButton(row, this, "Download", fill = PixelTheme.GREEN_DARK, weight = 1f) {
+            dismissOverlay()
+            downloadAndInstallUpdate(info)
+        }
+        showOverlay(panel)
+    }
+
+    private fun downloadAndInstallUpdate(info: AppUpdate.Info) {
+        if (updateDownloading) return
+        updateDownloading = true
+        val dest = File(File(cacheDir, "updates"), "idotmatrix-${info.versionName}.apk")
+        beginProgress("Downloading update ${info.versionName}…", cancellable = false)
+        bg {
+            try {
+                val sha = AppUpdate.download(info.apkUrl, dest) { pct ->
+                    if (pct >= 0) runOnUiThread { updateProgress(pct, 100) }
+                }
+                val expected = info.sha256
+                if (!expected.isNullOrBlank() && !sha.equals(expected, ignoreCase = true)) {
+                    dest.delete()
+                    runOnUiThread {
+                        endProgress()
+                        updateDownloading = false
+                        setStatus("Update checksum mismatch — download discarded.")
+                    }
+                    return@bg
+                }
+                if (!updateApkMatchesInstalledSignature(dest)) {
+                    dest.delete()
+                    runOnUiThread {
+                        endProgress()
+                        updateDownloading = false
+                        setStatus("Update rejected: signed with a different key. Install it manually from the release page.")
+                    }
+                    return@bg
+                }
+                runOnUiThread {
+                    endProgress()
+                    updateDownloading = false
+                    pendingInstallApk = dest
+                    launchUpdateInstaller(dest)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    endProgress()
+                    updateDownloading = false
+                    setStatus("Update download failed: ${e.message}")
+                }
+            }
+        }
+    }
+
+    private fun updateApkMatchesInstalledSignature(apk: File): Boolean {
+        return try {
+            val flags = if (Build.VERSION.SDK_INT >= 28) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES
+            }
+            val archive = packageManager.getPackageArchiveInfo(apk.absolutePath, flags) ?: return false
+            val installed = packageManager.getPackageInfo(packageName, flags)
+            val archiveSigners = if (Build.VERSION.SDK_INT >= 28) {
+                archive.signingInfo?.apkContentsSigners
+            } else {
+                @Suppress("DEPRECATION") archive.signatures
+            }
+            val installedSigners = if (Build.VERSION.SDK_INT >= 28) {
+                installed.signingInfo?.apkContentsSigners
+            } else {
+                @Suppress("DEPRECATION") installed.signatures
+            }
+            val a = archiveSigners?.firstOrNull()?.toByteArray() ?: return false
+            val b = installedSigners?.firstOrNull()?.toByteArray() ?: return false
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            md.digest(a).contentEquals(md.digest(b))
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun launchUpdateInstaller(apk: File) {
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            awaitingInstallPermission = true
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName"),
+                    )
+                )
+                setStatus("Allow installs from this app, then return to continue the update.")
+            } catch (_: Exception) {
+                setStatus("Allow 'Install unknown apps' for this app in Settings, then update again.")
+            }
+            return
+        }
+        try {
+            val uri = Uri.parse("content://$packageName.updates/${apk.name}")
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            setStatus("Confirm the install in the system dialog.")
+        } catch (e: Exception) {
+            setStatus("Could not open the installer: ${e.message}")
+        }
+    }
 
     private fun dismissOverlay() {
         overlayRoot.removeAllViews()
@@ -1152,8 +1407,8 @@ class MainActivity : Activity() {
     private fun scrollPage(): Pair<ScrollView, LinearLayout> {
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val p = PixelTheme.dp(this@MainActivity, 16)
-            setPadding(p, PixelTheme.dp(this@MainActivity, 8), p, PixelTheme.dp(this@MainActivity, 26))
+            val p = PixelTheme.dp(this@MainActivity, 12)
+            setPadding(p, PixelTheme.dp(this@MainActivity, 4), p, PixelTheme.dp(this@MainActivity, 18))
         }
         val scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -1179,7 +1434,7 @@ class MainActivity : Activity() {
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = PixelTheme.dp(this@MainActivity, 12)
-            setPadding(p, PixelTheme.dp(this@MainActivity, 10), p, PixelTheme.dp(this@MainActivity, 24))
+            setPadding(p, PixelTheme.dp(this@MainActivity, 4), p, PixelTheme.dp(this@MainActivity, 14))
         }
         val scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -1204,7 +1459,7 @@ class MainActivity : Activity() {
         }
         val footerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            val p = PixelTheme.dp(this@MainActivity, 8)
+            val p = PixelTheme.dp(this@MainActivity, 6)
             setPadding(p, p, p, p)
         }
         val footerButton = pixelButton(this, footerText, fill = PixelTheme.GREEN_DARK) { onFooter() }.apply {
@@ -1222,10 +1477,10 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
         }
-        val nameView = pixelText(this, label, 13f, PixelTheme.TEXT_MUTED).apply {
-            layoutParams = LinearLayout.LayoutParams(PixelTheme.dp(this@MainActivity, 118), ViewGroup.LayoutParams.WRAP_CONTENT)
+        val nameView = pixelText(this, label, 12.5f, PixelTheme.TEXT_MUTED).apply {
+            layoutParams = LinearLayout.LayoutParams(PixelTheme.dp(this@MainActivity, 110), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         val valueView = pixelText(this, initial, 13f, PixelTheme.TEXT, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -1269,13 +1524,13 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             background = pixelBevelStateList(PixelTheme.PANEL_DARK, snow = false, snowSeed = nextSnowSeed())
-            val hp = PixelTheme.dp(this@MainActivity, 8)
-            val vp = PixelTheme.dp(this@MainActivity, 12)
+            val hp = PixelTheme.dp(this@MainActivity, 6)
+            val vp = PixelTheme.dp(this@MainActivity, 9)
             setPadding(hp, vp, hp, vp)
-            minimumHeight = PixelTheme.dp(this@MainActivity, 86)
+            minimumHeight = PixelTheme.dp(this@MainActivity, 74)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = PixelTheme.dp(this@MainActivity, 4)
-                rightMargin = PixelTheme.dp(this@MainActivity, 4)
+                leftMargin = PixelTheme.dp(this@MainActivity, 3)
+                rightMargin = PixelTheme.dp(this@MainActivity, 3)
             }
             isClickable = true
             isFocusable = true
@@ -1285,18 +1540,18 @@ class MainActivity : Activity() {
         val iconView = PixelIconView(this).apply {
             this.icon = icon
             layoutParams = LinearLayout.LayoutParams(
-                PixelTheme.dp(this@MainActivity, 26), PixelTheme.dp(this@MainActivity, 26)
+                PixelTheme.dp(this@MainActivity, 22), PixelTheme.dp(this@MainActivity, 22)
             )
         }
         tile.addView(iconView)
-        tile.addView(pixelText(this, label, 12f, PixelTheme.TEXT, bold = true).apply {
+        tile.addView(pixelText(this, label, 11.5f, PixelTheme.TEXT, bold = true).apply {
             gravity = Gravity.CENTER
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
-            setLineSpacing(0f, 0.88f)
+            setLineSpacing(0f, 1.0f)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 3) }
         })
         row.addView(tile)
     }
@@ -1313,31 +1568,31 @@ class MainActivity : Activity() {
         hero.addView(heroRow)
         homePreview = PanelPreviewView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                PixelTheme.dp(this@MainActivity, 118), PixelTheme.dp(this@MainActivity, 118)
+                PixelTheme.dp(this@MainActivity, 96), PixelTheme.dp(this@MainActivity, 96)
             )
         }
         heroRow.addView(homePreview)
         val info = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = PixelTheme.dp(this@MainActivity, 12)
+                leftMargin = PixelTheme.dp(this@MainActivity, 10)
             }
         }
         heroRow.addView(info)
         info.addView(pixelText(this, "Your display", 11f, PixelTheme.ACCENT, bold = true))
-        homeDeviceName = pixelText(this, "Not connected", 14f, PixelTheme.TEXT, bold = true).apply {
+        homeDeviceName = pixelText(this, "Not connected", 13f, PixelTheme.TEXT, bold = true).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
-            setLineSpacing(0f, 0.88f)
+            setLineSpacing(0f, 1.0f)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 2) }
         }
         info.addView(homeDeviceName)
         homeDeviceSub = pixelText(this, "Not connected — scan and tap your display.", 11f, PixelTheme.TEXT_MUTED).apply {
-            maxLines = 3
+            maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
-            setLineSpacing(0f, 0.88f)
+            setLineSpacing(0f, 1.0f)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
@@ -1376,7 +1631,7 @@ class MainActivity : Activity() {
             ),
         )
         for ((rowIndex, rowTiles) in tiles.withIndex()) {
-            val row = horizontalRow(this, if (rowIndex == 0) 2 else 6)
+            val row = horizontalRow(this, if (rowIndex == 0) 0 else 5)
             gridCard.addView(row)
             for ((icon, label, action) in rowTiles) {
                 quickTile(row, icon, label, action)
@@ -1408,7 +1663,6 @@ class MainActivity : Activity() {
         homeDemoButton = stackedButton(connCard, this, "Try demo display (no hardware)", fill = PixelTheme.PANEL_DARK, snow = false) {
             setDemoMode(!ble.isDemo)
         }
-        connCard.addView(pixelLabel(this, "Tap a display below to connect:"))
         val well = recessedWell(this)
         connCard.addView(well)
         homeEmptyText = pixelText(this, "No displays yet — tap Scan.", 13f, PixelTheme.TEXT_DIM).apply {
@@ -1478,29 +1732,16 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = PixelTheme.dp(this@MainActivity, 12)
-            setPadding(p, PixelTheme.dp(this@MainActivity, 10), p, PixelTheme.dp(this@MainActivity, 12))
+            setPadding(p, PixelTheme.dp(this@MainActivity, 4), p, PixelTheme.dp(this@MainActivity, 10))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        val headerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        headerRow.addView(pixelText(this, "My Material", 18f, PixelTheme.TEXT, bold = true).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        libraryCountText = pixelText(this, "0 items", 12f, PixelTheme.AQUA, bold = true)
-        headerRow.addView(libraryCountText)
-        root.addView(headerRow)
-        root.addView(pixelLabel(this, "Pictures, GIFs, drawings and music you picked, downloaded or saved. All stored in the app's own folder — no storage permission needed."))
-
-        val chipRow = horizontalRow(this, 4)
+        val chipRow = horizontalRow(this, 0)
         root.addView(chipRow)
         val filters = listOf("ALL" to "All", "PICTURE" to "Pics", "GIF" to "GIFs", "DRAWING" to "Draw", "AUDIO" to "Audio")
         for ((key, label) in filters) {
-            val chip = PixelChip(this, label) {
-            }.also { it.textSize = PixelTheme.scaledSp(11f) }
+            val chip = PixelChip(this, label) { }
             chip.setOnClickListener {
                 libraryFilter = key
                 refreshLibraryChips()
@@ -1511,6 +1752,16 @@ class MainActivity : Activity() {
         }
         refreshLibraryChips()
 
+        val importRow = horizontalRow(this, 6)
+        root.addView(importRow)
+        stackedButton(importRow, this, "Add picture", fill = PixelTheme.GREEN_DARK, weight = 1f) { launchImagePicker() }
+        stackedButton(importRow, this, "Add GIF", weight = 1f) { launchGifPicker() }
+
+        val listBox = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
+        }
         libraryAdapter = LibraryAdapter()
         libraryGrid = GridView(this).apply {
             numColumns = 3
@@ -1519,20 +1770,22 @@ class MainActivity : Activity() {
             stretchMode = GridView.STRETCH_COLUMN_WIDTH
             selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
             adapter = libraryAdapter
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) }
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
             setOnItemClickListener { _, _, position, _ ->
                 libraryShown.getOrNull(position)?.let { showLibraryItemActions(it) }
             }
         }
-        root.addView(libraryGrid)
-
-        val importRow = horizontalRow(this, 4)
-        root.addView(importRow)
-        stackedButton(importRow, this, "Add picture", fill = PixelTheme.GREEN_DARK, weight = 1f) { launchImagePicker() }
-        stackedButton(importRow, this, "Add GIF", weight = 1f) { launchGifPicker() }
-        root.addView(pixelLabel(this, "Tap an item for actions: show on the panel, open in an editor, or delete."))
+        listBox.addView(libraryGrid)
+        libraryEmptyText = pixelText(this, "No items yet — add a picture or GIF.", 12.5f, PixelTheme.TEXT_DIM).apply {
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+            )
+        }
+        listBox.addView(libraryEmptyText)
+        root.addView(listBox)
         return root
     }
 
@@ -1547,22 +1800,13 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = PixelTheme.dp(this@MainActivity, 12)
-            setPadding(p, PixelTheme.dp(this@MainActivity, 10), p, PixelTheme.dp(this@MainActivity, 12))
+            setPadding(p, PixelTheme.dp(this@MainActivity, 4), p, PixelTheme.dp(this@MainActivity, 10))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        root.addView(pixelText(this, "Cloud Gallery", 18f, PixelTheme.TEXT, bold = true))
-        root.addView(pixelLabel(this, "Vendor animations for this panel size. Downloaded, color-balanced and sent like any GIF. The server is rate-limited, so fetches wait between requests."))
-
-        val categoryScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
-        }
-        val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        categoryScroll.addView(chipRow)
+        val chipRow = horizontalRow(this, 0)
+        root.addView(chipRow)
         for ((index, category) in CloudGallery.CATEGORIES.withIndex()) {
             val chip = PixelChip(this, category.second) {
                 cloudCategoryPos = index
@@ -1570,58 +1814,54 @@ class MainActivity : Activity() {
                 cloudPageNumber = 1
                 fetchCloudPage(1)
             }
-            chip.layoutParams = LinearLayout.LayoutParams(
-                PixelTheme.dp(this, 118), ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                leftMargin = PixelTheme.dp(this@MainActivity, 3)
-                rightMargin = PixelTheme.dp(this@MainActivity, 3)
-                topMargin = PixelTheme.dp(this@MainActivity, 4)
-            }
             cloudChips.add(chip)
             chipRow.addView(chip)
         }
         refreshChips(cloudChips, cloudCategoryPos)
-        root.addView(categoryScroll)
 
-        val fetchRow = horizontalRow(this, 4)
-        root.addView(fetchRow)
-        stackedButton(fetchRow, this, "Fetch", fill = PixelTheme.GREEN_DARK, weight = 1f) {
-            cloudPageNumber = 1
-            fetchCloudPage(1)
-        }
-        stackedButton(fetchRow, this, "Prev", weight = 1f) {
-            if (cloudPageNumber > 1) fetchCloudPage(cloudPageNumber - 1)
-        }
-        stackedButton(fetchRow, this, "Next", weight = 1f) {
-            fetchCloudPage(cloudPageNumber + 1)
-        }
-
-        cloudPageLabel = pixelText(this, "No page loaded yet — tap Fetch.", 12f, PixelTheme.AQUA, bold = true).apply {
-            gravity = Gravity.CENTER
+        val navRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
         }
-        root.addView(cloudPageLabel)
+        navRow.addView(pixelIconButton(this, "chevron_left", "Previous page") {
+            if (cloudPageNumber > 1) fetchCloudPage(cloudPageNumber - 1)
+        })
+        val refresh = pixelIconButton(this, "refresh", "Refresh cloud gallery") {
+            fetchCloudPage(cloudPageNumber)
+        }
+        navRow.addView(refresh, LinearLayout.LayoutParams(
+            PixelTheme.dp(this@MainActivity, 40), PixelTheme.dp(this@MainActivity, 40)
+        ).apply { leftMargin = PixelTheme.dp(this@MainActivity, 4) })
+        cloudPageLabel = pixelText(this, "", 12f, PixelTheme.TEXT_MUTED, bold = true).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        navRow.addView(cloudPageLabel)
+        navRow.addView(pixelIconButton(this, "chevron_right", "Next page") {
+            if (cloudPageNumber < cloudTotalPages) fetchCloudPage(cloudPageNumber + 1)
+        })
+        root.addView(navRow)
 
         cloudAdapter = CloudAdapter()
-        cloudListView = ListView(this).apply {
+        cloudGridView = GridView(this).apply {
+            numColumns = 3
+            verticalSpacing = PixelTheme.dp(this@MainActivity, 8)
+            horizontalSpacing = PixelTheme.dp(this@MainActivity, 8)
+            stretchMode = GridView.STRETCH_COLUMN_WIDTH
+            selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
             adapter = cloudAdapter
-            divider = null
-            dividerHeight = 0
-            background = PixelBevelDrawable(PixelTheme.SLOT, recessed = true)
-            val p = PixelTheme.dp(this@MainActivity, 6)
-            setPadding(p, p, p, p)
             clipToPadding = false
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) }
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
             setOnItemClickListener { _, _, position, _ ->
                 cloudItems.getOrNull(position)?.let { showCloudItemActions(it) }
             }
         }
-        root.addView(cloudListView)
-        root.addView(pixelLabel(this, "Tap an animation to choose where to send it. Downloads are also saved to My Material."))
+        root.addView(cloudGridView)
         return root
     }
 
@@ -1635,8 +1875,8 @@ class MainActivity : Activity() {
         previewCard.addView(pixelText(this, "Panel preview", 11f, PixelTheme.ACCENT, bold = true))
         rhythmPreview = PanelPreviewView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 180)
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) }
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 150)
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
         }
         previewCard.addView(rhythmPreview)
 
@@ -1700,7 +1940,7 @@ class MainActivity : Activity() {
         playerPlayButton = stackedButton(playerRow, this, "Play", fill = PixelTheme.GREEN_DARK, weight = 1f) { togglePlayPause() }
         stackedButton(playerRow, this, "Stop", weight = 1f) { stopPlayer() }
         stackedButton(playerCard, this, "Choose a music file") { launchAudioPicker() }
-        playerCard.addView(pixelLabel(this, "Pressing Play also starts the live mic rhythm when connected, so the panel moves with the music. Tracks are remembered in My Material (Audio)."))
+        playerCard.addView(pixelLabel(this, "Play starts the live mic rhythm too. Files are kept in Material › Audio."))
 
         page.addView(sectionHeader(this, "Live phone mic"))
         val micCard = pixelCard(this)
@@ -1722,12 +1962,12 @@ class MainActivity : Activity() {
             micLevelBlocks.add(block)
             meterRow.addView(block)
         }
-        micCard.addView(pixelLabel(this, "The phone microphone measures loudness about every 60 ms (like the stock app) and sends it to the panel. Frames are dropped while a send is still in flight."))
+        micCard.addView(pixelLabel(this, "Measures loudness about every 60 ms and sends it to the panel."))
 
         page.addView(sectionHeader(this, "Panel microphone"))
         val panelMicCard = pixelCard(this)
         page.addView(panelMicCard)
-        panelMicCard.addView(pixelLabel(this, "Device microphone scene — the panel reacts to sound on its own. Show the clock to leave this mode."))
+        panelMicCard.addView(pixelLabel(this, "Panel reacts to sound on its own. Show the clock to leave."))
         micSceneRow = PixelSliderRow(this, "Scene", 1, 4, 1)
         micSensRow = PixelSliderRow(this, "Sensitivity", 0, 100, 50, percent = true)
         panelMicCard.addView(micSceneRow)
@@ -1832,7 +2072,7 @@ class MainActivity : Activity() {
         page.addView(sectionHeader(this, "Eco mode"))
         val ecoCard = pixelCard(this)
         page.addView(ecoCard)
-        ecoCard.addView(pixelLabel(this, "Dimmer brightness between two times (the brightness unit on the device is not verified)."))
+        ecoCard.addView(pixelLabel(this, "Dimmer brightness between two times."))
         ecoToggleRow = PixelToggleRow(this, "Eco mode enabled", prefs.getBoolean("eco_enabled", false)) { on ->
             prefs.edit().putBoolean("eco_enabled", on).apply()
             ecoGroupView?.visibility = if (on) View.VISIBLE else View.GONE
@@ -1868,7 +2108,7 @@ class MainActivity : Activity() {
         page.addView(sectionHeader(this, "Color Balancing"))
         val colorCard = pixelCard(this)
         page.addView(colorCard)
-        colorCard.addView(pixelLabel(this, "Percent per value; 100 = unchanged. Lower Blue when white looks blue (try Blue 50, Saturation 120, Contrast 110 first). Saved in the app and applied to pictures, drawings and chosen colors — not to the device's own clock/effects."))
+        colorCard.addView(pixelLabel(this, "100 = unchanged. Lower Blue when white looks blue. Applied to pictures, drawings and chosen colors."))
         colorWhiteSwatch = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 44)
@@ -1950,7 +2190,7 @@ class MainActivity : Activity() {
             setDemoMode(on)
         }
         connCard.addView(settingsDemoToggle)
-        connCard.addView(pixelLabel(this, "Simulates a 32x32 panel so every screen and send flow can be tested without a physical display."))
+        connCard.addView(pixelLabel(this, "Simulates a 32x32 panel for testing without hardware."))
         refreshConnectionUi()
 
         // diagnostics card
@@ -1975,17 +2215,29 @@ class MainActivity : Activity() {
             setStatus("Diagnostics log cleared.")
         }
 
+        // updates card
+        page.addView(sectionHeader(this, "Updates"))
+        val updatesCard = pixelCard(this)
+        page.addView(updatesCard)
+        val appVersion = installedVersionName()
+        val pending = pendingUpdateInfo
+        updateStatusView = pixelText(
+            this,
+            pending?.let { "Update ${it.versionName} available" } ?: "Version $appVersion",
+            12.5f,
+            if (pending != null) PixelTheme.ACCENT else PixelTheme.TEXT_MUTED,
+            bold = pending != null,
+        )
+        updatesCard.addView(updateStatusView)
+        updateCheckButton = stackedButton(updatesCard, this, "Check for updates", fill = PixelTheme.GREEN_DARK, snow = false) {
+            checkForAppUpdate(silent = false)
+        }
+
         // about card
         page.addView(sectionHeader(this, "About"))
         val aboutCard = pixelCard(this)
         page.addView(aboutCard)
-        val appVersion = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
-        } catch (_: Exception) {
-            "?"
-        }
-        aboutCard.addView(pixelLabel(this, "iDotMatrix Studio $appVersion — Android port of the Python library in this repository (GPL-3.0). Protocol notes: docs/DEVICE-PROTOCOL.md."))
-        aboutCard.addView(pixelLabel(this, "First target: 32x32. Other sizes are selectable and read from the device when available."))
+        aboutCard.addView(pixelLabel(this, "iDotMatrix Studio $appVersion · GPL-3.0 · Android port of the Python library."))
         return scroll
     }
 
@@ -2029,18 +2281,16 @@ class MainActivity : Activity() {
         page.addView(previewCard)
         picPreview = PanelPreviewView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 220)
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 180)
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
         }
         previewCard.addView(picPreview)
         picInfoText = pixelLabel(this, sourceName?.let { "Picture: $it" } ?: "No picture chosen yet.")
         previewCard.addView(picInfoText)
 
-        page.addView(sectionHeader(this, "Picture"))
         val card = pixelCard(this)
         page.addView(card)
         stackedButton(card, this, "Choose a picture", fill = PixelTheme.GREEN_DARK) { launchImagePicker() }
-        card.addView(pixelLabel(this, "Fitting to the panel:"))
         fitChipsRow(card, picFitChips, isGif = false)
         picPixelToggle = PixelToggleRow(this, "Pixel art (nearest-neighbour scaling)", false) { schedulePreviewRefresh() }
         card.addView(picPixelToggle)
@@ -2053,7 +2303,7 @@ class MainActivity : Activity() {
             }
         }
         card.addView(picDestSelector)
-        card.addView(pixelLabel(this, "Preview is the corrected picture at panel size. Stored pictures cycle on the panel itself, 5 seconds each in this build."))
+        card.addView(pixelLabel(this, "Preview is the corrected picture at panel size."))
         return root
     }
 
@@ -2065,18 +2315,16 @@ class MainActivity : Activity() {
         page.addView(previewCard)
         gifPreview = PanelPreviewView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 220)
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 180)
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
         }
         previewCard.addView(gifPreview)
         gifInfoText = pixelLabel(this, "No GIF chosen yet.")
         previewCard.addView(gifInfoText)
 
-        page.addView(sectionHeader(this, "GIF animation"))
         val card = pixelCard(this)
         page.addView(card)
         stackedButton(card, this, "Choose a GIF", fill = PixelTheme.GREEN_DARK) { launchGifPicker() }
-        card.addView(pixelLabel(this, "How the GIF is fitted to the panel (color balancing applies to every frame):"))
         fitChipsRow(card, gifFitChips, isGif = true)
         gifPixelToggle = PixelToggleRow(this, "Pixel art (nearest-neighbour scaling)", true) { refreshGifPreview() }
         card.addView(gifPixelToggle)
@@ -2094,7 +2342,6 @@ class MainActivity : Activity() {
 
     private fun buildTextEditor(): View {
         val (root, page, _) = editorScreen("Send text") { sendText() }
-        page.addView(sectionHeader(this, "Text"))
         val card = pixelCard(this)
         page.addView(card)
         textInputView = pixelTextField(this, "Send on Done — type text to show", multiline = true) {
@@ -2119,7 +2366,7 @@ class MainActivity : Activity() {
         card.addView(textSpeedRow)
         textLargeToggle = PixelToggleRow(this, "Large characters (16x32 cells instead of 8x16)", false) { }
         card.addView(textLargeToggle)
-        card.addView(pixelLabel(this, "White text uses the balanced white from Settings → Color Balancing."))
+        card.addView(pixelLabel(this, "White uses the balanced white."))
         return root
     }
 
@@ -2127,10 +2374,9 @@ class MainActivity : Activity() {
 
     private fun buildGraffitiEditor(): View {
         val (root, page, _) = editorScreen("Send drawing") { sendDrawing() }
-        page.addView(sectionHeader(this, "Graffiti"))
         val card = pixelCard(this)
         page.addView(card)
-        card.addView(pixelLabel(this, "Draw with the color below (already balanced). The eraser sends black pixels for what you erase."))
+        card.addView(pixelLabel(this, "Draw, then send. Eraser sends black pixels."))
         drawingHost = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = PixelBevelDrawable(PixelTheme.SLOT, recessed = true)
@@ -2142,7 +2388,6 @@ class MainActivity : Activity() {
         }
         card.addView(drawingHost)
 
-        card.addView(pixelLabel(this, "Color:"))
         val paletteRow = horizontalRow(this, 2)
         card.addView(paletteRow)
         val palette = listOf(
@@ -2185,7 +2430,6 @@ class MainActivity : Activity() {
         val buttonRow = horizontalRow(this, 4).also { card.addView(it) }
         stackedButton(buttonRow, this, "Clear canvas", danger = true, weight = 1f) { drawingView?.clearAll() }
         stackedButton(buttonRow, this, "Save to My Material", weight = 1f) { saveDrawingToLibrary() }
-        card.addView(pixelLabel(this, "Sending groups pixels by color, like the stock app."))
         ensureDrawingSize()
         return root
     }
@@ -3026,6 +3270,7 @@ class MainActivity : Activity() {
         val category = CloudGallery.CATEGORIES.getOrNull(cloudCategoryPos)?.first ?: return
         val sz = currentScreenSize()
         cloudFetching = true
+        cloudPageLabel?.text = "Fetching…"
         beginProgress("Fetching cloud gallery…", cancellable = false)
         bg {
             try {
@@ -3034,18 +3279,77 @@ class MainActivity : Activity() {
                 cloudPageNumber = result.page
                 cloudTotalPages = result.totalPages
                 runOnUiThread {
-                    cloudPageLabel?.text = "Page ${result.page}/${result.totalPages} · ${result.totalCount} animations"
+                    cloudPageLabel?.text = "${result.page}/${result.totalPages} · ${result.totalCount}"
                     cloudAdapter?.notifyDataSetChanged()
+                    cloudGridView?.setSelection(0)
                     cloudFetching = false
                     endProgress()
-                    setStatus("Cloud page ${result.page}/${result.totalPages} (${result.totalCount} animations). Tap one to send it.")
+                    if (result.items.isNotEmpty()) loadCloudThumbnails(result.items)
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     cloudFetching = false
                     endProgress()
+                    cloudPageLabel?.text = "Could not load"
                 }
                 setStatus("Cloud gallery failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun decodeCloudPreview(bytes: ByteArray): Bitmap? {
+        val gif = bytes.size >= 6 && bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte()
+        var frame: Bitmap? = null
+        if (gif) {
+            try {
+                GifDecoder.decode(bytes) { bitmap, _ ->
+                    if (frame == null) frame = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                }
+            } catch (_: Exception) {
+            }
+        } else {
+            frame = try {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val src = frame ?: return null
+        val side = maxOf(src.width, src.height)
+        if (side <= 160) return src
+        val scale = 160f / side
+        val scaled = Bitmap.createScaledBitmap(
+            src, (src.width * scale).toInt().coerceAtLeast(1), (src.height * scale).toInt().coerceAtLeast(1), true
+        )
+        if (scaled !== src) src.recycle()
+        // center-square crop so CENTER_CROP fills the tile exactly, corner to corner
+        val sq = 160
+        if (scaled.width == scaled.height) return scaled
+        val cropLeft = ((scaled.width - sq) / 2f).toInt().coerceAtLeast(0)
+        val cropTop = ((scaled.height - sq) / 2f).toInt().coerceAtLeast(0)
+        val cropped = Bitmap.createBitmap(scaled, cropLeft, cropTop, minOf(sq, scaled.width - cropLeft), minOf(sq, scaled.height - cropTop))
+        scaled.recycle()
+        return cropped
+    }
+
+    private fun loadCloudThumbnails(items: List<CloudGallery.Item>) {
+        val generation = ++cloudThumbGeneration
+        val pending = items.filter { cloudThumbCache.get(it.fileId) == null }
+        if (pending.isEmpty()) return
+        cloudPreviewExecutor.execute {
+            for (item in pending) {
+                if (generation != cloudThumbGeneration) return@execute
+                try {
+                    val cached = cloudRawCache.get(item.fileId)
+                    val bytes = cached ?: CloudGallery.download(item)
+                    if (cached == null) cloudRawCache.put(item.fileId, bytes)
+                    val preview = decodeCloudPreview(bytes) ?: continue
+                    cloudThumbCache.put(item.fileId, preview)
+                    if (generation == cloudThumbGeneration) {
+                        runOnUiThread { cloudAdapter?.notifyDataSetChanged() }
+                    }
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -3067,7 +3371,8 @@ class MainActivity : Activity() {
         beginProgress("Downloading cloud animation #${item.fileId}…")
         bg {
             try {
-                val bytes = CloudGallery.download(item)
+                val bytes = cloudRawCache.get(item.fileId) ?: CloudGallery.download(item)
+                cloudRawCache.put(item.fileId, bytes)
                 try {
                     saveToLibrary(bytes, "cloud-${item.fileId}.${item.format.ifEmpty { "gif" }}")
                     refreshLibrary()
@@ -3274,6 +3579,7 @@ class MainActivity : Activity() {
         } else {
             "${libraryShown.size} of ${libraryItems.size} item(s)"
         }
+        libraryEmptyText?.visibility = if (libraryShown.isEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun showLibraryItemActions(entry: LibraryEntry) {
@@ -3637,13 +3943,37 @@ class MainActivity : Activity() {
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val item = cloudItems[position]
-            val uploaded = item.uploaded.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
-            return pixelEntryRow(
-                this@MainActivity,
-                "cloud",
-                "Animation #${item.fileId}",
-                "${item.width}x${item.height} · ${item.format.uppercase(Locale.ROOT)}$uploaded",
-            ) { showCloudItemActions(item) }
+            val tile = FrameLayout(this@MainActivity).apply {
+                background = PixelBevelDrawable(Color.rgb(22, 37, 62))
+                clipToOutline = true
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            val placeholder = PixelIconView(this@MainActivity).apply {
+                icon = "cloud"
+                tint = Color.argb(130, 255, 255, 255)
+                layoutParams = FrameLayout.LayoutParams(
+                    PixelTheme.dp(this@MainActivity, 26), PixelTheme.dp(this@MainActivity, 26), Gravity.CENTER
+                )
+            }
+            tile.addView(placeholder)
+            val thumb = cloudThumbCache.get(item.fileId)
+            if (thumb != null) {
+                placeholder.visibility = View.GONE
+                val image = ImageView(this@MainActivity).apply {
+                    setImageBitmap(thumb)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                }
+                tile.addView(image)
+                tile.clipToOutline = true
+            }
+            tile.contentDescription = "Animation ${item.fileId}, ${item.width}x${item.height}"
+            tile.setOnClickListener { showCloudItemActions(item) }
+            return tile
         }
     }
 
@@ -3786,6 +4116,7 @@ class MainActivity : Activity() {
         private const val SCREEN_ALARMS = "sub_alarms"
         private const val SCREEN_SLOTS = "sub_slots"
         private const val SCREEN_MODEL = "tab_1"
+        private const val SCREEN_CLOUD = "tab_2"
         private const val SCREEN_HOME = "tab_0"
         private const val SCREEN_SETTINGS = "tab_4"
 

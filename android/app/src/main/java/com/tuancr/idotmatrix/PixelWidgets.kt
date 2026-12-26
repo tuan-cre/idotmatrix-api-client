@@ -61,8 +61,8 @@ fun pixelBody(
 }
 
 fun pixelLabel(ctx: Context, text: String): TextView =
-    pixelBody(ctx, text).apply {
-        setPadding(0, PixelTheme.dp(ctx, 3), 0, PixelTheme.dp(ctx, 2))
+    pixelBody(ctx, text, 12f).apply {
+        setPadding(0, PixelTheme.dp(ctx, 2), 0, PixelTheme.dp(ctx, 1))
     }
 
 fun sectionHeader(ctx: Context, title: String): LinearLayout {
@@ -71,9 +71,9 @@ fun sectionHeader(ctx: Context, title: String): LinearLayout {
         gravity = Gravity.CENTER_VERTICAL
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = PixelTheme.dp(ctx, 20) }
+        ).apply { topMargin = PixelTheme.dp(ctx, 12) }
     }
-    row.addView(pixelText(ctx, title, 14f, PixelTheme.ACCENT, bold = true))
+    row.addView(pixelText(ctx, title, 13f, PixelTheme.ACCENT, bold = true))
     return row
 }
 
@@ -81,17 +81,17 @@ fun pixelCard(ctx: Context, snow: Boolean = false, fill: Int = PixelTheme.PANEL)
     LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         background = PixelBevelDrawable(fill, snow = snow, snowSeed = nextSnowSeed())
-        val p = PixelTheme.dp(ctx, 16)
+        val p = PixelTheme.dp(ctx, 12)
         setPadding(p, p, p, p)
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = PixelTheme.dp(ctx, 10) }
+        ).apply { topMargin = PixelTheme.dp(ctx, 8) }
     }
 
 fun recessedWell(ctx: Context): LinearLayout = LinearLayout(ctx).apply {
     orientation = LinearLayout.VERTICAL
     background = PixelBevelDrawable(PixelTheme.SLOT, recessed = true)
-    val p = PixelTheme.dp(ctx, 12)
+    val p = PixelTheme.dp(ctx, 10)
     setPadding(p, p, p, p)
 }
 
@@ -108,13 +108,13 @@ open class PixelButton(ctx: Context) : Button(ctx) {
         isAllCaps = false
         includeFontPadding = false
         gravity = Gravity.CENTER
-        minHeight = PixelTheme.dp(ctx, 50)
+        minHeight = PixelTheme.dp(ctx, 46)
         minimumWidth = 0
         // Material's default button elevation animator draws shadows under our
         // translucent glass fills, which shows as a pale patch behind the label.
         stateListAnimator = null
-        val p = PixelTheme.dp(ctx, 18)
-        setPadding(p, PixelTheme.dp(ctx, 10), p, PixelTheme.dp(ctx, 10))
+        val p = PixelTheme.dp(ctx, 14)
+        setPadding(p, PixelTheme.dp(ctx, 8), p, PixelTheme.dp(ctx, 8))
         setStyle(PixelTheme.STONE_BTN, snow = false)
     }
 
@@ -125,7 +125,7 @@ open class PixelButton(ctx: Context) : Button(ctx) {
     }
 
     fun setSlim() {
-        minHeight = PixelTheme.dp(context, 44)
+        minHeight = PixelTheme.dp(context, 38)
         textSize = PixelTheme.scaledSp(12f)
     }
 }
@@ -162,9 +162,9 @@ fun stackedButton(
         if (weight > 0f) 0 else ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.WRAP_CONTENT, weight,
     ).apply {
-        topMargin = PixelTheme.dp(ctx, 8)
+        topMargin = PixelTheme.dp(ctx, 6)
         if (weight > 0f) {
-            leftMargin = PixelTheme.dp(ctx, 3); rightMargin = PixelTheme.dp(ctx, 3)
+            leftMargin = PixelTheme.dp(ctx, 2); rightMargin = PixelTheme.dp(ctx, 2)
         }
     }
     parent.addView(view)
@@ -172,7 +172,7 @@ fun stackedButton(
 }
 
 fun pixelIconButton(ctx: Context, icon: String, desc: String, onClick: () -> Unit): FrameLayout {
-    val size = PixelTheme.dp(ctx, 46)
+    val size = PixelTheme.dp(ctx, 40)
     return FrameLayout(ctx).apply {
         background = pixelBevelStateList(PixelTheme.STONE_BTN, snow = false, snowSeed = nextSnowSeed())
         layoutParams = ViewGroup.LayoutParams(size, size)
@@ -182,7 +182,7 @@ fun pixelIconButton(ctx: Context, icon: String, desc: String, onClick: () -> Uni
         val iconView = PixelIconView(ctx).apply {
             this.icon = icon
             layoutParams = FrameLayout.LayoutParams(
-                PixelTheme.dp(ctx, 22), PixelTheme.dp(ctx, 22), Gravity.CENTER
+                PixelTheme.dp(ctx, 20), PixelTheme.dp(ctx, 20), Gravity.CENTER
             )
         }
         addView(iconView)
@@ -196,18 +196,17 @@ class PixelChip(ctx: Context, label: String, val onClick: () -> Unit) : PixelBut
     init {
         text = label
         contentDescription = label
-        setSlim()
-        textSize = PixelTheme.scaledSp(12f)
-        minHeight = PixelTheme.dp(ctx, 38)
+        textSize = PixelTheme.scaledSp(11f)
+        minHeight = PixelTheme.dp(ctx, 34)
         maxLines = 1
         gravity = Gravity.CENTER
-        val hp = PixelTheme.dp(ctx, 6)
+        val hp = PixelTheme.dp(ctx, 4)
         setPadding(hp, hp, hp, hp)
         setStyle(PixelTheme.PANEL_DARK, snow = false)
         setOnClickListener { onClick() }
         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            leftMargin = PixelTheme.dp(ctx, 4); rightMargin = PixelTheme.dp(ctx, 4)
-            topMargin = PixelTheme.dp(ctx, 4)
+            leftMargin = PixelTheme.dp(ctx, 2); rightMargin = PixelTheme.dp(ctx, 2)
+            topMargin = PixelTheme.dp(ctx, 2)
         }
     }
 
@@ -254,7 +253,7 @@ class PixelSliderView(ctx: Context) : View(ctx) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val desired = PixelTheme.dp(context, 46)
+        val desired = PixelTheme.dp(context, 36)
         setMeasuredDimension(
             resolveSize(MeasureSpec.getSize(widthMeasureSpec), widthMeasureSpec),
             resolveSize(desired, heightMeasureSpec),
@@ -263,11 +262,11 @@ class PixelSliderView(ctx: Context) : View(ctx) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val knobR = PixelTheme.dp(context, 11).toFloat()
-        val trackH = PixelTheme.dp(context, 8).toFloat()
+        val knobR = PixelTheme.dp(context, 9).toFloat()
+        val trackH = PixelTheme.dp(context, 6).toFloat()
         val trackTop = (height - trackH) / 2f
-        val trackLeft = knobR + PixelTheme.dp(context, 4)
-        val trackRight = width - knobR - PixelTheme.dp(context, 4)
+        val trackLeft = knobR + PixelTheme.dp(context, 2)
+        val trackRight = width - knobR - PixelTheme.dp(context, 2)
         if (trackRight <= trackLeft) return
 
         paint.color = Color.rgb(211, 225, 243)
@@ -292,9 +291,9 @@ class PixelSliderView(ctx: Context) : View(ctx) {
     }
 
     private fun valueAt(x: Float): Int {
-        val knobR = PixelTheme.dp(context, 11).toFloat()
-        val trackLeft = knobR + PixelTheme.dp(context, 4)
-        val trackRight = width - knobR - PixelTheme.dp(context, 4)
+        val knobR = PixelTheme.dp(context, 9).toFloat()
+        val trackLeft = knobR + PixelTheme.dp(context, 2)
+        val trackRight = width - knobR - PixelTheme.dp(context, 2)
         if (trackRight <= trackLeft) return value
         val f = ((x - trackLeft) / (trackRight - trackLeft)).coerceIn(0f, 1f)
         return minValue + (f * (maxValue - minValue)).roundToInt()
@@ -349,16 +348,16 @@ class PixelSliderRow(
 
     init {
         orientation = VERTICAL
-        setPadding(0, PixelTheme.dp(ctx, 4), 0, 0)
+        setPadding(0, PixelTheme.dp(ctx, 2), 0, 0)
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = PixelTheme.dp(ctx, 10) }
+        ).apply { topMargin = PixelTheme.dp(ctx, 8) }
 
         val header = LinearLayout(ctx).apply { orientation = HORIZONTAL }
-        val nameView = pixelText(ctx, label, 13f, PixelTheme.TEXT_MUTED).apply {
+        val nameView = pixelText(ctx, label, 12.5f, PixelTheme.TEXT_MUTED).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        valueView = pixelText(ctx, format(initial), 13f, PixelTheme.ACCENT, bold = true).apply {
+        valueView = pixelText(ctx, format(initial), 12.5f, PixelTheme.ACCENT, bold = true).apply {
             gravity = Gravity.END
         }
         header.addView(nameView)
@@ -419,8 +418,8 @@ class PixelSwitchView(ctx: Context) : View(ctx) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         setMeasuredDimension(
-            resolveSize(PixelTheme.dp(context, 52), widthMeasureSpec),
-            resolveSize(PixelTheme.dp(context, 32), heightMeasureSpec),
+            resolveSize(PixelTheme.dp(context, 46), widthMeasureSpec),
+            resolveSize(PixelTheme.dp(context, 28), heightMeasureSpec),
         )
     }
 
@@ -480,8 +479,8 @@ class PixelToggleRow(
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = PixelTheme.dp(ctx, 54)
-        val nameView = pixelText(ctx, label, 14f, PixelTheme.TEXT).apply {
+        minimumHeight = PixelTheme.dp(ctx, 44)
+        val nameView = pixelText(ctx, label, 13f, PixelTheme.TEXT).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             maxLines = 3
             ellipsize = TextUtils.TruncateAt.END
@@ -492,8 +491,8 @@ class PixelToggleRow(
         addView(switch)
         layoutParams = LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = PixelTheme.dp(ctx, 4) }
-        setPadding(PixelTheme.dp(ctx, 6), PixelTheme.dp(ctx, 4), PixelTheme.dp(ctx, 6), PixelTheme.dp(ctx, 4))
+        ).apply { topMargin = PixelTheme.dp(ctx, 2) }
+        setPadding(0, PixelTheme.dp(ctx, 2), 0, PixelTheme.dp(ctx, 2))
         background = android.graphics.drawable.StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_pressed), PixelBevelDrawable(PixelTheme.PANEL_DARK, pressed = true))
             addState(intArrayOf(), android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
@@ -512,32 +511,32 @@ class PixelSelectorField(
     onClick: () -> Unit,
 ) : LinearLayout(ctx) {
 
-    private val valueView: TextView = pixelText(ctx, initialValue, 14f, PixelTheme.TEXT, bold = true)
+    private val valueView: TextView = pixelText(ctx, initialValue, 13f, PixelTheme.TEXT, bold = true)
 
     init {
         orientation = VERTICAL
         background = pixelBevelStateList(PixelTheme.SLOT, recessed = true)
-        val p = PixelTheme.dp(ctx, 14)
-        setPadding(p, PixelTheme.dp(ctx, 10), p, PixelTheme.dp(ctx, 12))
+        val p = PixelTheme.dp(ctx, 11)
+        setPadding(p, PixelTheme.dp(ctx, 8), p, PixelTheme.dp(ctx, 10))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = PixelTheme.dp(ctx, 8) }
+        ).apply { topMargin = PixelTheme.dp(ctx, 6) }
         isClickable = true
         isFocusable = true
 
-        addView(pixelText(ctx, label, 11f, PixelTheme.TEXT_MUTED, bold = true))
+        addView(pixelText(ctx, label, 10.5f, PixelTheme.TEXT_MUTED, bold = true))
         val row = LinearLayout(ctx).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         valueView.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            topMargin = PixelTheme.dp(ctx, 3)
+            topMargin = PixelTheme.dp(ctx, 1)
         }
         row.addView(valueView)
         val chevron = PixelIconView(ctx).apply {
             icon = "chevron_down"
             tint = PixelTheme.TEXT_MUTED
-            layoutParams = LinearLayout.LayoutParams(PixelTheme.dp(ctx, 18), PixelTheme.dp(ctx, 18))
+            layoutParams = LinearLayout.LayoutParams(PixelTheme.dp(ctx, 16), PixelTheme.dp(ctx, 16))
         }
         row.addView(chevron)
         addView(row)
@@ -557,12 +556,12 @@ fun pixelTextField(
 ): EditText =
     EditText(ctx).apply {
         this.hint = hint
-        textSize = PixelTheme.scaledSp(15f)
+        textSize = PixelTheme.scaledSp(14f)
         typeface = PixelTheme.font(ctx)
         setTextColor(PixelTheme.TEXT)
         setHintTextColor(PixelTheme.TEXT_DIM)
         background = PixelBevelDrawable(PixelTheme.SLOT, recessed = true)
-        val p = PixelTheme.dp(ctx, 14)
+        val p = PixelTheme.dp(ctx, 12)
         setPadding(p, p, p, p)
         isSingleLine = !multiline
         if (multiline) {
@@ -593,7 +592,7 @@ fun pixelTextField(
         }
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = PixelTheme.dp(ctx, 6) }
+        ).apply { topMargin = PixelTheme.dp(ctx, 4) }
     }
 
 // ------------------------------------------------------------------- progress
@@ -641,13 +640,13 @@ class PixelProgressView(ctx: Context) : View(ctx) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         setMeasuredDimension(
             resolveSize(MeasureSpec.getSize(widthMeasureSpec), widthMeasureSpec),
-            resolveSize(PixelTheme.dp(context, 16), heightMeasureSpec),
+            resolveSize(PixelTheme.dp(context, 14), heightMeasureSpec),
         )
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val h = PixelTheme.dp(context, 8).toFloat()
+        val h = PixelTheme.dp(context, 6).toFloat()
         val top = (height - h) / 2f
         val w = width.toFloat()
         paint.color = Color.rgb(214, 227, 244)
@@ -685,11 +684,11 @@ fun pixelEntryRow(
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         background = pixelBevelStateList(PixelTheme.PANEL_DARK)
-        val p = PixelTheme.dp(ctx, 12)
+        val p = PixelTheme.dp(ctx, 10)
         setPadding(p, p, p, p)
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = PixelTheme.dp(ctx, 8) }
+        ).apply { topMargin = PixelTheme.dp(ctx, 6) }
         isClickable = true
         isFocusable = true
         setOnClickListener { onClick() }
@@ -697,11 +696,11 @@ fun pixelEntryRow(
     if (icon != null) {
         val slot = FrameLayout(ctx).apply {
             background = PixelBevelDrawable(PixelTheme.SLOT, recessed = true)
-            layoutParams = LinearLayout.LayoutParams(PixelTheme.dp(ctx, 44), PixelTheme.dp(ctx, 44))
+            layoutParams = LinearLayout.LayoutParams(PixelTheme.dp(ctx, 38), PixelTheme.dp(ctx, 38))
         }
         val iconView = PixelIconView(ctx).apply {
             this.icon = icon
-            layoutParams = FrameLayout.LayoutParams(PixelTheme.dp(ctx, 24), PixelTheme.dp(ctx, 24), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(PixelTheme.dp(ctx, 20), PixelTheme.dp(ctx, 20), Gravity.CENTER)
         }
         slot.addView(iconView)
         row.addView(slot)
@@ -709,10 +708,10 @@ fun pixelEntryRow(
     val texts = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            leftMargin = PixelTheme.dp(ctx, 10)
+            leftMargin = PixelTheme.dp(ctx, 9)
         }
     }
-    texts.addView(pixelText(ctx, title, 14f, PixelTheme.TEXT, bold = true))
+    texts.addView(pixelText(ctx, title, 13f, PixelTheme.TEXT, bold = true))
     if (!subtitle.isNullOrBlank()) {
         texts.addView(pixelText(ctx, subtitle, 11f, PixelTheme.TEXT_MUTED).apply {
             maxLines = 2
@@ -723,7 +722,7 @@ fun pixelEntryRow(
     val chevron = PixelIconView(ctx).apply {
         this.icon = "chevron_right"
         tint = PixelTheme.TEXT_DIM
-        layoutParams = LinearLayout.LayoutParams(PixelTheme.dp(ctx, 18), PixelTheme.dp(ctx, 18))
+        layoutParams = LinearLayout.LayoutParams(PixelTheme.dp(ctx, 16), PixelTheme.dp(ctx, 16))
     }
     row.addView(chevron)
     return row
@@ -733,7 +732,7 @@ fun pixelEntryRow(
 fun tooltipPanel(ctx: Context): LinearLayout = LinearLayout(ctx).apply {
     orientation = LinearLayout.VERTICAL
     background = PixelBevelDrawable(0, tooltip = true)
-    val p = PixelTheme.dp(ctx, 18)
+    val p = PixelTheme.dp(ctx, 14)
     setPadding(p, p, p, p)
     layoutParams = FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -752,8 +751,8 @@ fun dialogEntry(
     contentDescription = label
     gravity = Gravity.START or Gravity.CENTER_VERTICAL
     setSlim()
-    textSize = PixelTheme.scaledSp(14f)
-    minHeight = PixelTheme.dp(ctx, 48)
+    textSize = PixelTheme.scaledSp(13f)
+    minHeight = PixelTheme.dp(ctx, 42)
     isSelected = selected
     val fill = when {
         danger -> PixelTheme.RED_DARK_FILL
@@ -764,11 +763,11 @@ fun dialogEntry(
     setTextColor(PixelTheme.textOnFill(fill))
     layoutParams = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-    ).apply { topMargin = PixelTheme.dp(ctx, 6) }
+    ).apply { topMargin = PixelTheme.dp(ctx, 4) }
     setOnClickListener { onClick() }
 }
 
-fun horizontalRow(ctx: Context, topMarginDp: Int = 8): LinearLayout = LinearLayout(ctx).apply {
+fun horizontalRow(ctx: Context, topMarginDp: Int = 6): LinearLayout = LinearLayout(ctx).apply {
     orientation = LinearLayout.HORIZONTAL
     layoutParams = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT

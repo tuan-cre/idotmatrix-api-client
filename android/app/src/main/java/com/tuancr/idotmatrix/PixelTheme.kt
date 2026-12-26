@@ -77,9 +77,9 @@ object PixelTheme {
         view.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
     }
 
-    /** Normalised readable type scale for the sans-serif theme. */
+    /** Sizes are authored directly in sp for the sans-serif theme. */
     fun scaledSp(sizeSp: Float): Float =
-        (kotlin.math.round(sizeSp * 1.05f * 2f) / 2f).coerceAtLeast(10f)
+        (kotlin.math.round(sizeSp * 2f) / 2f).coerceAtLeast(10f)
 
     /** True for light glass/white fills (ignores alpha). */
     fun isLightFill(color: Int): Boolean {
