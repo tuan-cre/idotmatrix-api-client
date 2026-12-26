@@ -5,42 +5,42 @@ import android.graphics.Color
 import android.graphics.Typeface
 
 /**
- * Winter-Minecraft visual theme (original procedural pixel art, inspired by the
- * look of minellion.io / Minecraft menus — no Mojang assets are used).
- *
- * One pixel grid unit drives everything: beveled stone panels, snow caps on
- * buttons, a hotbar bottom bar, tooltip dialogs and a hard text shadow.
- * Fonts are Silkscreen (OFL, bundled in assets/fonts with its license).
+ * Clean light blue/white glass theme: soft sky gradient backdrop, translucent
+ * rounded white cards, blue accents and system sans-serif type.
  */
 object PixelTheme {
 
-    // --- palette (soft slate, muted accents; low-glare for long sessions) ---
-    val BG = Color.rgb(24, 29, 38)
-    val PANEL = Color.rgb(43, 49, 60)
-    val PANEL_DARK = Color.rgb(35, 41, 51)
-    val SLOT = Color.rgb(20, 24, 32)
-    val EDGE_HI = Color.rgb(76, 86, 102)
-    val EDGE_MID = Color.rgb(58, 66, 80)
-    val EDGE_LO = Color.rgb(27, 32, 41)
-    val OUTLINE = Color.rgb(19, 23, 31)
-    val SNOW = Color.rgb(224, 237, 246)
-    val ICE = Color.rgb(158, 185, 204)
-    val TEXT = Color.rgb(230, 235, 241)
-    val TEXT_MUTED = Color.rgb(154, 164, 180)
-    val TEXT_DIM = Color.rgb(116, 126, 143)
-    val SHADOW = Color.rgb(12, 15, 21)
-    val GREEN = Color.rgb(97, 145, 79)
-    val GREEN_XP = Color.rgb(124, 200, 104)
-    val GREEN_DARK = Color.rgb(57, 88, 47)
-    val AQUA = Color.rgb(118, 199, 203)
-    val AQUA_DARK = Color.rgb(42, 92, 98)
-    val GOLD = Color.rgb(216, 188, 114)
-    val AMBER = Color.rgb(206, 166, 96)
-    val RED = Color.rgb(201, 107, 107)
-    val RED_DARK_FILL = Color.rgb(110, 59, 56)
-    val STONE_BTN = Color.rgb(74, 82, 98)
-    val TOOLTIP_FILL = Color.rgb(28, 30, 42)
-    val TOOLTIP_BORDER = Color.rgb(72, 78, 120)
+    // --- palette ---
+    val BG = Color.rgb(207, 228, 251)
+    val PANEL = Color.argb(200, 255, 255, 255)
+    val PANEL_DARK = Color.argb(175, 226, 238, 253)
+    val SLOT = Color.argb(235, 238, 245, 255)
+    val EDGE_HI = Color.argb(235, 255, 255, 255)
+    val EDGE_MID = Color.argb(55, 100, 135, 190)
+    val EDGE_LO = Color.argb(35, 100, 135, 190)
+    val OUTLINE = Color.argb(48, 90, 125, 180)
+    val SNOW = Color.WHITE
+    val ICE = Color.rgb(201, 222, 247)
+    val TEXT = Color.rgb(28, 42, 68)
+    val TEXT_MUTED = Color.rgb(82, 101, 130)
+    val TEXT_DIM = Color.rgb(130, 148, 174)
+    val SHADOW = Color.rgb(30, 50, 80)
+    val ACCENT = Color.rgb(45, 109, 211)
+    val ACCENT_SOFT = Color.argb(190, 208, 227, 255)
+    val SUCCESS = Color.rgb(36, 140, 116)
+    // Legacy names map onto the blue accent so existing call sites turn blue.
+    val GREEN = ACCENT
+    val GREEN_XP = Color.rgb(60, 128, 232)
+    val GREEN_DARK = Color.rgb(43, 103, 204)
+    val AQUA = Color.rgb(39, 125, 199)
+    val AQUA_DARK = Color.rgb(35, 92, 175)
+    val GOLD = ACCENT
+    val AMBER = Color.rgb(190, 132, 48)
+    val RED = Color.rgb(207, 68, 68)
+    val RED_DARK_FILL = Color.rgb(207, 68, 68)
+    val STONE_BTN = Color.argb(190, 255, 255, 255)
+    val TOOLTIP_FILL = Color.argb(248, 255, 255, 255)
+    val TOOLTIP_BORDER = Color.argb(60, 80, 120, 180)
 
     private var fontRegular: Typeface? = null
     private var fontBold: Typeface? = null
@@ -49,21 +49,15 @@ object PixelTheme {
     fun font(ctx: Context, bold: Boolean = false): Typeface {
         val cached = if (bold) fontBold else fontRegular
         if (cached != null) return cached
-        val path = if (bold) "fonts/silkscreen_bold.ttf" else "fonts/silkscreen_regular.ttf"
         val created = try {
-            Typeface.createFromAsset(ctx.assets, path)
+            Typeface.create("sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL)
         } catch (_: Exception) {
-            Typeface.MONOSPACE
+            if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         }
         if (bold) fontBold = created else fontRegular = created
         return created
     }
 
-    /**
-     * Readable proportional face for longer descriptions and logs. The pixel
-     * Silkscreen face has no lowercase and is wide, so paragraphs use the
-     * system sans-serif while headings, buttons and values stay pixelated.
-     */
     fun bodyFont(ctx: Context): Typeface {
         fontBody?.let { return it }
         val created = try {
@@ -78,15 +72,23 @@ object PixelTheme {
     fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density + 0.5f).toInt()
     fun dp(ctx: Context, v: Float): Int = (v * ctx.resources.displayMetrics.density + 0.5f).toInt()
 
-    /** Subtle 1px offset shadow for the pixel face (kept soft so small text stays clean). */
+    /** Clean modern UI: no drop shadow on text. */
     fun hardShadow(view: android.widget.TextView) {
-        val d = view.resources.displayMetrics.density
-        view.setShadowLayer(0f, 1f * d, 1f * d, Color.argb(135, 12, 15, 21))
+        view.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
     }
 
-    /** Shrinks every pixel-font size slightly so dense screens stay readable, not shouty. */
+    /** Normalised readable type scale for the sans-serif theme. */
     fun scaledSp(sizeSp: Float): Float =
-        (kotlin.math.round(sizeSp * 0.88f * 2f) / 2f).coerceAtLeast(8f)
+        (kotlin.math.round(sizeSp * 1.05f * 2f) / 2f).coerceAtLeast(10f)
+
+    /** True for light glass/white fills (ignores alpha). */
+    fun isLightFill(color: Int): Boolean {
+        val lum = (0.299f * Color.red(color) + 0.587f * Color.green(color) + 0.114f * Color.blue(color)) / 255f
+        return lum > 0.62f
+    }
+
+    /** Text colour that contrasts with a button/panel fill (blue on light glass, white on accent). */
+    fun textOnFill(fill: Int): Int = if (isLightFill(fill)) ACCENT else Color.WHITE
 
     fun darken(color: Int, factor: Float = 0.72f): Int {
         return Color.rgb(

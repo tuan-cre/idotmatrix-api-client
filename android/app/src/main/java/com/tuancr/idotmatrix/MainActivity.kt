@@ -68,11 +68,11 @@ private class LibraryHolder(
 )
 
 /**
- * Winter-Minecraft UI rewrite.
+ * Light sky-blue glass UI.
  *
- * Shell: pixel header (back / title / connection pill), always-visible status
+ * Shell: clean header (back / title / connection pill), always-visible status
  * strip with upload progress + Cancel, lazily built screens in a frame, and a
- * Minecraft-hotbar bottom bar. Screens are built once on first open and then
+ * floating glass bottom navigation bar. Screens are built once on first open and then
  * only shown/hidden, so tab switches never rebuild anything. All heavy work
  * (decode/convert/network/file IO) runs on background executors; BLE work runs
  * on [BleClient]'s single IO thread. The protocol/conversion logic itself is
@@ -90,7 +90,6 @@ class MainActivity : Activity() {
     private lateinit var overlayRoot: FrameLayout
     private lateinit var contentFrame: FrameLayout
     private lateinit var hotbar: LinearLayout
-    private var snowOverlay: SnowOverlayView? = null
     private var backButtonView: View? = null
     private var headerTitleView: TextView? = null
     private var pillDotView: View? = null
@@ -102,6 +101,7 @@ class MainActivity : Activity() {
 
     private val hotbarSlots = mutableListOf<View>()
     private val hotbarLabels = mutableListOf<TextView>()
+    private val hotbarIcons = mutableListOf<PixelIconView>()
 
     // ---- navigation ----
     private var currentTab = 0
@@ -152,7 +152,6 @@ class MainActivity : Activity() {
     // ---- settings view refs ----
     private val settingsValues = mutableMapOf<String, TextView>()
     private var settingsPanelSelector: PixelSelectorField? = null
-    private var settingsSnowSelector: PixelSelectorField? = null
     private var settingsRememberedText: TextView? = null
     private var settingsDiagnosticsText: TextView? = null
     private var ecoGroupView: View? = null
@@ -353,6 +352,10 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        window.decorView.systemUiVisibility =
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         prefs = getSharedPreferences("idotmatrix", MODE_PRIVATE)
         val demoExtra = if (intent?.hasExtra("demo") == true) intent?.getBooleanExtra("demo", false) == true else null
         if (demoExtra == true) prefs.edit().putBoolean("demo_mode", true).apply()
@@ -377,39 +380,43 @@ class MainActivity : Activity() {
             setPadding(0, topInset, 0, bottomInset)
         }
 
-        // header: back | title | connection pill
+        // header: back | large title | connection pill
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = PixelBevelDrawable(PixelTheme.PANEL_DARK)
-            val p = PixelTheme.dp(this@MainActivity, 8)
-            setPadding(p, PixelTheme.dp(this@MainActivity, 6), p, PixelTheme.dp(this@MainActivity, 6))
+            val p = PixelTheme.dp(this@MainActivity, 16)
+            setPadding(p, PixelTheme.dp(this@MainActivity, 6), p, PixelTheme.dp(this@MainActivity, 2))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
         backButtonView = pixelIconButton(this, "back", "Back") { goBack() }.apply {
             visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                PixelTheme.dp(this@MainActivity, 44), PixelTheme.dp(this@MainActivity, 44)
+            ).apply { rightMargin = PixelTheme.dp(this@MainActivity, 4) }
         }
         header.addView(backButtonView)
-        headerTitleView = pixelText(this, "iDotMatrix Studio", 17f, PixelTheme.TEXT, bold = true).apply {
-            gravity = Gravity.CENTER
+        headerTitleView = pixelText(this, "iDotMatrix Studio", 22f, PixelTheme.TEXT, bold = true).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         header.addView(headerTitleView)
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = PixelBevelDrawable(PixelTheme.SLOT, recessed = true)
-            val pp = PixelTheme.dp(this@MainActivity, 8)
-            setPadding(pp, PixelTheme.dp(this@MainActivity, 6), pp, PixelTheme.dp(this@MainActivity, 6))
+            background = pixelBevelStateList(PixelTheme.PANEL)
+            val pp = PixelTheme.dp(this@MainActivity, 11)
+            setPadding(pp, PixelTheme.dp(this@MainActivity, 7), pp, PixelTheme.dp(this@MainActivity, 7))
             isClickable = true
             contentDescription = "Connection status — tap to open connection"
             setOnClickListener { showTab(0) }
         }
         pillDotView = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                PixelTheme.dp(this@MainActivity, 10), PixelTheme.dp(this@MainActivity, 10)
+                PixelTheme.dp(this@MainActivity, 9), PixelTheme.dp(this@MainActivity, 9)
             ).apply { rightMargin = PixelTheme.dp(this@MainActivity, 6) }
         }
         pill.addView(pillDotView)
@@ -420,15 +427,15 @@ class MainActivity : Activity() {
 
         // status strip (always visible, compact single/two-line feedback)
         statusTextView = pixelText(this, "Not connected. Open Home, tap Scan, then tap your panel.", 12f, PixelTheme.TEXT_MUTED).apply {
-            background = PixelBevelDrawable(PixelTheme.SLOT, recessed = true)
-            val p = PixelTheme.dp(this@MainActivity, 10)
-            setPadding(p, PixelTheme.dp(this@MainActivity, 6), p, PixelTheme.dp(this@MainActivity, 6))
+            background = PixelBevelDrawable(PixelTheme.PANEL)
+            val p = PixelTheme.dp(this@MainActivity, 14)
+            setPadding(p, PixelTheme.dp(this@MainActivity, 9), p, PixelTheme.dp(this@MainActivity, 9))
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
-            setLineSpacing(0f, 0.88f)
+            setLineSpacing(0f, 1.12f)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) ; leftMargin = PixelTheme.dp(this@MainActivity, 10); rightMargin = PixelTheme.dp(this@MainActivity, 10) }
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) ; leftMargin = PixelTheme.dp(this@MainActivity, 16); rightMargin = PixelTheme.dp(this@MainActivity, 16) }
         }
         shell.addView(statusTextView)
 
@@ -436,15 +443,15 @@ class MainActivity : Activity() {
         progressContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = PixelBevelDrawable(PixelTheme.PANEL_DARK)
-            val p = PixelTheme.dp(this@MainActivity, 10)
-            setPadding(p, PixelTheme.dp(this@MainActivity, 6), p, PixelTheme.dp(this@MainActivity, 6))
+            background = PixelBevelDrawable(PixelTheme.PANEL)
+            val p = PixelTheme.dp(this@MainActivity, 12)
+            setPadding(p, PixelTheme.dp(this@MainActivity, 8), p, PixelTheme.dp(this@MainActivity, 8))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6); leftMargin = PixelTheme.dp(this@MainActivity, 10); rightMargin = PixelTheme.dp(this@MainActivity, 10) }
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8); leftMargin = PixelTheme.dp(this@MainActivity, 16); rightMargin = PixelTheme.dp(this@MainActivity, 16) }
             visibility = View.GONE
         }
-        progressLabelView = pixelText(this, "", 12f, PixelTheme.AQUA, bold = true).apply {
+        progressLabelView = pixelText(this, "", 12f, PixelTheme.ACCENT, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -452,7 +459,7 @@ class MainActivity : Activity() {
         progressContainer?.addView(progressLabelView)
         progressView = PixelProgressView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                PixelTheme.dp(this@MainActivity, 120), PixelTheme.dp(this@MainActivity, 16)
+                PixelTheme.dp(this@MainActivity, 110), PixelTheme.dp(this@MainActivity, 16)
             ).apply { leftMargin = PixelTheme.dp(this@MainActivity, 8); rightMargin = PixelTheme.dp(this@MainActivity, 8) }
         }
         progressContainer?.addView(progressView)
@@ -476,15 +483,20 @@ class MainActivity : Activity() {
         }
         shell.addView(contentFrame)
 
-        // hotbar (bottom navigation)
+        // floating glass bottom navigation
         hotbar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = PixelBevelDrawable(PixelTheme.SLOT)
+            background = PixelBevelDrawable(PixelTheme.PANEL)
             val p = PixelTheme.dp(this@MainActivity, 8)
-            setPadding(p, PixelTheme.dp(this@MainActivity, 6), p, PixelTheme.dp(this@MainActivity, 10))
+            setPadding(p, PixelTheme.dp(this@MainActivity, 6), p, PixelTheme.dp(this@MainActivity, 6))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+            ).apply {
+                leftMargin = PixelTheme.dp(this@MainActivity, 12)
+                rightMargin = PixelTheme.dp(this@MainActivity, 12)
+                bottomMargin = PixelTheme.dp(this@MainActivity, 6)
+                topMargin = PixelTheme.dp(this@MainActivity, 4)
+            }
         }
         for ((index, def) in TAB_DEFS.withIndex()) {
             val slot = LinearLayout(this).apply {
@@ -496,22 +508,24 @@ class MainActivity : Activity() {
                 }
                 setPadding(
                     PixelTheme.dp(this@MainActivity, 4), PixelTheme.dp(this@MainActivity, 7),
-                    PixelTheme.dp(this@MainActivity, 4), PixelTheme.dp(this@MainActivity, 8),
+                    PixelTheme.dp(this@MainActivity, 4), PixelTheme.dp(this@MainActivity, 7),
                 )
                 isClickable = true
                 isFocusable = true
                 contentDescription = def.second
+                background = hotbarSlotStateList()
                 setOnClickListener { showTab(index) }
             }
             val iconView = PixelIconView(this).apply {
                 icon = def.third
+                tint = PixelTheme.TEXT_MUTED
                 layoutParams = LinearLayout.LayoutParams(
-                    PixelTheme.dp(this@MainActivity, 22), PixelTheme.dp(this@MainActivity, 22)
+                    PixelTheme.dp(this@MainActivity, 23), PixelTheme.dp(this@MainActivity, 23)
                 )
             }
             slot.addView(iconView)
             val shortLabel = HOTBAR_LABELS.getOrElse(index) { def.second }
-            val label = pixelText(this, shortLabel, 10f, PixelTheme.TEXT_MUTED, bold = true).apply {
+            val label = pixelText(this, shortLabel, 11f, PixelTheme.TEXT_MUTED, bold = true).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(0, PixelTheme.dp(this@MainActivity, 3), 0, 0)
@@ -519,11 +533,11 @@ class MainActivity : Activity() {
             slot.addView(label)
             hotbarSlots.add(slot)
             hotbarLabels.add(label)
+            hotbarIcons.add(iconView)
             hotbar.addView(slot)
         }
         shell.addView(hotbar)
 
-        snowOverlay = SnowOverlayView(this)
         overlayRoot = FrameLayout(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
@@ -534,12 +548,10 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
             addView(shell)
-            addView(snowOverlay)
             addView(overlayRoot)
         }
         setContentView(root)
 
-        applySnow()
         val startTab = prefs.getInt("last_tab", 0).coerceIn(0, TAB_DEFS.size - 1)
         showTab(startTab)
         refreshConnectionUi()
@@ -711,12 +723,9 @@ class MainActivity : Activity() {
     private fun updateHotbar() {
         hotbarSlots.forEachIndexed { i, slot ->
             val selected = i == currentTab && screenStack.size == 1
-            slot.background = PixelBevelDrawable(
-                if (selected) PixelTheme.PANEL else PixelTheme.SLOT,
-                recessed = !selected,
-                selected = selected,
-            )
-            hotbarLabels.getOrNull(i)?.setTextColor(if (selected) PixelTheme.TEXT else PixelTheme.TEXT_MUTED)
+            slot.isSelected = selected
+            hotbarLabels.getOrNull(i)?.setTextColor(if (selected) PixelTheme.ACCENT else PixelTheme.TEXT_MUTED)
+            hotbarIcons.getOrNull(i)?.tint = if (selected) PixelTheme.ACCENT else PixelTheme.TEXT_MUTED
         }
     }
 
@@ -765,8 +774,8 @@ class MainActivity : Activity() {
             view.setTextColor(
                 when (kind) {
                     KIND_ERROR -> PixelTheme.RED
-                    KIND_SUCCESS -> Color.rgb(156, 208, 146)
-                    KIND_PROGRESS -> PixelTheme.AQUA
+                    KIND_SUCCESS -> PixelTheme.SUCCESS
+                    KIND_PROGRESS -> PixelTheme.ACCENT
                     else -> PixelTheme.TEXT_MUTED
                 }
             )
@@ -835,7 +844,7 @@ class MainActivity : Activity() {
     private fun showOverlay(panel: View) {
         dismissOverlay()
         val dim = FrameLayout(this).apply {
-            setBackgroundColor(Color.rgb(0, 0, 0).let { Color.argb(190, 0, 0, 0) })
+            setBackgroundColor(Color.argb(120, 22, 44, 82))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
@@ -958,29 +967,14 @@ class MainActivity : Activity() {
         return c.applyToRgb(chosenRgb[0], chosenRgb[1], chosenRgb[2])
     }
 
-    private fun applySnow() {
-        val mode = prefs.getString("snow_mode", "auto") ?: "auto"
-        val on = when (mode) {
-            "always" -> true
-            "off" -> false
-            else -> {
-                val now = Calendar.getInstance()
-                val month = now.get(Calendar.MONTH)
-                val day = now.get(Calendar.DAY_OF_MONTH)
-                month == Calendar.DECEMBER || (month == Calendar.JANUARY && day <= 6)
-            }
-        }
-        snowOverlay?.snowEnabled = on
-    }
-
     private fun refreshConnectionUi(connecting: Boolean = false) {
         runOnUiThread {
             val connected = ble.isConnected
             val demo = ble.isDemo
             val dotColor = when {
-                connected && demo -> PixelTheme.AQUA
-                connected -> PixelTheme.GREEN_XP
-                scanning -> PixelTheme.GOLD
+                connected && demo -> PixelTheme.ACCENT
+                connected -> PixelTheme.SUCCESS
+                scanning -> PixelTheme.ACCENT
                 connecting -> PixelTheme.AQUA
                 else -> PixelTheme.RED
             }
@@ -999,9 +993,9 @@ class MainActivity : Activity() {
             }
             pillTextView?.setTextColor(
                 when {
-                    connected && demo -> PixelTheme.AQUA
-                    connected -> PixelTheme.GREEN_XP
-                    scanning -> PixelTheme.GOLD
+                    connected && demo -> PixelTheme.ACCENT
+                    connected -> PixelTheme.SUCCESS
+                    scanning -> PixelTheme.ACCENT
                     connecting -> PixelTheme.AQUA
                     else -> PixelTheme.RED
                 }
@@ -1158,8 +1152,8 @@ class MainActivity : Activity() {
     private fun scrollPage(): Pair<ScrollView, LinearLayout> {
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val p = PixelTheme.dp(this@MainActivity, 12)
-            setPadding(p, PixelTheme.dp(this@MainActivity, 10), p, PixelTheme.dp(this@MainActivity, 24))
+            val p = PixelTheme.dp(this@MainActivity, 16)
+            setPadding(p, PixelTheme.dp(this@MainActivity, 8), p, PixelTheme.dp(this@MainActivity, 26))
         }
         val scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -1198,21 +1192,19 @@ class MainActivity : Activity() {
 
         val footerBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = PixelBevelDrawable(PixelTheme.PANEL_DARK)
+            background = PixelBevelDrawable(PixelTheme.PANEL)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+            ).apply {
+                leftMargin = PixelTheme.dp(this@MainActivity, 12)
+                rightMargin = PixelTheme.dp(this@MainActivity, 12)
+                bottomMargin = PixelTheme.dp(this@MainActivity, 8)
+                topMargin = PixelTheme.dp(this@MainActivity, 6)
+            }
         }
-        val separator = View(this).apply {
-            setBackgroundColor(PixelTheme.EDGE_MID)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 2)
-            )
-        }
-        footerBox.addView(separator)
         val footerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            val p = PixelTheme.dp(this@MainActivity, 10)
+            val p = PixelTheme.dp(this@MainActivity, 8)
             setPadding(p, p, p, p)
         }
         val footerButton = pixelButton(this, footerText, fill = PixelTheme.GREEN_DARK) { onFooter() }.apply {
@@ -1277,13 +1269,13 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             background = pixelBevelStateList(PixelTheme.PANEL_DARK, snow = false, snowSeed = nextSnowSeed())
-            val hp = PixelTheme.dp(this@MainActivity, 6)
-            val vp = PixelTheme.dp(this@MainActivity, 8)
+            val hp = PixelTheme.dp(this@MainActivity, 8)
+            val vp = PixelTheme.dp(this@MainActivity, 12)
             setPadding(hp, vp, hp, vp)
-            minimumHeight = PixelTheme.dp(this@MainActivity, 78)
+            minimumHeight = PixelTheme.dp(this@MainActivity, 86)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = PixelTheme.dp(this@MainActivity, 3)
-                rightMargin = PixelTheme.dp(this@MainActivity, 3)
+                leftMargin = PixelTheme.dp(this@MainActivity, 4)
+                rightMargin = PixelTheme.dp(this@MainActivity, 4)
             }
             isClickable = true
             isFocusable = true
@@ -1293,11 +1285,11 @@ class MainActivity : Activity() {
         val iconView = PixelIconView(this).apply {
             this.icon = icon
             layoutParams = LinearLayout.LayoutParams(
-                PixelTheme.dp(this@MainActivity, 22), PixelTheme.dp(this@MainActivity, 22)
+                PixelTheme.dp(this@MainActivity, 26), PixelTheme.dp(this@MainActivity, 26)
             )
         }
         tile.addView(iconView)
-        tile.addView(pixelText(this, label, 11f, PixelTheme.TEXT, bold = true).apply {
+        tile.addView(pixelText(this, label, 12f, PixelTheme.TEXT, bold = true).apply {
             gravity = Gravity.CENTER
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
@@ -1332,7 +1324,7 @@ class MainActivity : Activity() {
             }
         }
         heroRow.addView(info)
-        info.addView(pixelText(this, "YOUR DISPLAY", 10f, PixelTheme.GOLD, bold = true))
+        info.addView(pixelText(this, "Your display", 11f, PixelTheme.ACCENT, bold = true))
         homeDeviceName = pixelText(this, "Not connected", 14f, PixelTheme.TEXT, bold = true).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
@@ -1640,7 +1632,7 @@ class MainActivity : Activity() {
 
         val previewCard = pixelCard(this, snow = true)
         page.addView(previewCard)
-        previewCard.addView(pixelText(this, "PANEL PREVIEW", 11f, PixelTheme.GOLD, bold = true))
+        previewCard.addView(pixelText(this, "Panel preview", 11f, PixelTheme.ACCENT, bold = true))
         rhythmPreview = PanelPreviewView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 180)
@@ -1935,23 +1927,6 @@ class MainActivity : Activity() {
         stackedButton(presetRow, this, "Cool", fill = PixelTheme.PANEL_DARK, snow = false, weight = 1f) { setCorrectionValues(95, 100, 110, 100, 100) }
         updateColorSwatches()
 
-        // snow card
-        page.addView(sectionHeader(this, "Winter Snow"))
-        val snowCard = pixelCard(this)
-        page.addView(snowCard)
-        val snowModes = listOf("auto" to "Auto (December to early January)", "always" to "Always on", "off" to "Off")
-        val snowCurrent = prefs.getString("snow_mode", "auto") ?: "auto"
-        val snowIndex = snowModes.indexOfFirst { it.first == snowCurrent }.coerceAtLeast(0)
-        settingsSnowSelector = PixelSelectorField(this, "Falling snow", snowModes[snowIndex].second) {
-            showChoiceDialog("Falling snow", snowModes.map { it.second }, snowIndex) { picked ->
-                prefs.edit().putString("snow_mode", snowModes[picked].first).apply()
-                settingsSnowSelector?.setValue(snowModes[picked].second)
-                applySnow()
-                setStatus("Snow: ${snowModes[picked].second}.")
-            }
-        }
-        snowCard.addView(settingsSnowSelector)
-
         // connection card
         page.addView(sectionHeader(this, "Connection"))
         val connCard = pixelCard(this)
@@ -2242,6 +2217,8 @@ class MainActivity : Activity() {
             val c = correctedChosenColor()
             paintColor = Color.rgb(c[0], c[1], c[2])
             erasing = eraserToggle?.checked ?: false
+            background = PixelBevelDrawable(Color.rgb(22, 37, 62))
+            clipToOutline = true
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 300)
             )

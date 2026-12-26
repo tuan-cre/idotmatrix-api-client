@@ -6,14 +6,15 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
 import android.view.View
 import kotlin.math.min
 
 /**
- * The framed LED preview ("item frame"): a snow-topped stone frame around a
- * crisp nearest-neighbour matrix. Shows the last corrected bitmap when there
- * is one, otherwise a dim rainbow test pattern. An XP-style progress strip
- * can be drawn across the bottom while an upload runs.
+ * Clean device preview: a rounded navy screen with a crisp nearest-neighbour
+ * LED matrix inside. Shows the last corrected bitmap when there is one,
+ * otherwise a soft blue test pattern. Progress and connection status are drawn
+ * as a rounded bar and a small LED dot.
  */
 class PanelPreviewView(context: Context) : View(context) {
 
@@ -23,8 +24,9 @@ class PanelPreviewView(context: Context) : View(context) {
     private var connected: Boolean = false
 
     private val paint = Paint().apply { isFilterBitmap = false; isAntiAlias = false }
-    private val fillPaint = Paint().apply { isAntiAlias = false }
-    private val frameDrawable = PixelBevelDrawable(PixelTheme.PANEL_DARK, snow = true, snowSeed = 77)
+    private val smooth = Paint().apply { isAntiAlias = true }
+    private val framePaint = Paint().apply { isAntiAlias = true; style = Paint.Style.FILL }
+    private val strokePaint = Paint().apply { isAntiAlias = true; style = Paint.Style.STROKE }
 
     fun setBitmap(newBitmap: Bitmap?) {
         bitmap = newBitmap
@@ -47,71 +49,75 @@ class PanelPreviewView(context: Context) : View(context) {
         val w = width
         val h = height
         if (w <= 0 || h <= 0) return
+        val d = resources.displayMetrics.density
 
-        // Always draw the panel as a centered square (the displays have square pixel
-        // matrices; 24x48 is the only exception and still fits inside this frame).
-        val side = min(w, h)
-        val frameLeft = (w - side) / 2
-        val frameTop = (h - side) / 2
-        frameDrawable.bounds = Rect(frameLeft, frameTop, frameLeft + side, frameTop + side)
-        frameDrawable.draw(canvas)
+        val side = min(w, h).toFloat()
+        val frameLeft = (w - side) / 2f
+        val frameTop = (h - side) / 2f
+        val frame = RectF(frameLeft, frameTop, frameLeft + side, frameTop + side)
+        val radius = 20f * d
 
-        val unit = PixelTheme.dp(context, 2).coerceAtLeast(2)
-        val inset = unit * 3
-        val inner = Rect(
-            frameLeft + inset, frameTop + inset,
-            frameLeft + side - inset, frameTop + side - inset,
+        // device bezel
+        framePaint.color = Color.rgb(22, 37, 62)
+        canvas.drawRoundRect(frame, radius, radius, framePaint)
+        strokePaint.strokeWidth = 1.5f * d
+        strokePaint.color = Color.argb(80, 255, 255, 255)
+        val inset = strokePaint.strokeWidth / 2f
+        canvas.drawRoundRect(
+            RectF(frame.left + inset, frame.top + inset, frame.right - inset, frame.bottom - inset),
+            radius, radius, strokePaint,
         )
-        if (inner.width() <= 0 || inner.height() <= 0) return
 
-        // black matrix well
-        fillPaint.color = Color.BLACK
-        canvas.drawRect(inner, fillPaint)
+        val pad = 14f * d
+        val inner = RectF(frame.left + pad, frame.top + pad, frame.right - pad, frame.bottom - pad)
+        val innerRadius = 12f * d
+        framePaint.color = Color.rgb(8, 14, 26)
+        canvas.drawRoundRect(inner, innerRadius, innerRadius, framePaint)
+        val innerRect = Rect(inner.left.toInt(), inner.top.toInt(), inner.right.toInt(), inner.bottom.toInt())
+        if (innerRect.width() <= 0 || innerRect.height() <= 0) return
 
         val source = bitmap ?: patternBitmap()
-        // Real bitmaps keep their aspect (fit); the decorative test pattern fills the well.
         val dst = if (bitmap == null) {
-            Rect(inner)
+            Rect(innerRect)
         } else {
-            val scale = min(inner.width().toFloat() / source.width, inner.height().toFloat() / source.height)
+            val scale = min(innerRect.width().toFloat() / source.width, innerRect.height().toFloat() / source.height)
             val dw = (source.width * scale).toInt().coerceAtLeast(1)
             val dh = (source.height * scale).toInt().coerceAtLeast(1)
-            val left = inner.left + (inner.width() - dw) / 2
-            val top = inner.top + (inner.height() - dh) / 2
+            val left = innerRect.left + (innerRect.width() - dw) / 2
+            val top = innerRect.top + (innerRect.height() - dh) / 2
             Rect(left, top, left + dw, top + dh)
         }
-        if (bitmap == null) paint.alpha = 210 else paint.alpha = 255
+        if (bitmap == null) paint.alpha = 200 else paint.alpha = 255
         canvas.drawBitmap(source, null, dst, paint)
         paint.alpha = 255
 
-        // upload progress strip across the bottom of the frame
+        // upload progress bar along the bottom of the screen
         if (progress >= 0f) {
-            val barH = (unit * 2).coerceAtLeast(4)
-            val barTop = frameTop + side - inset - barH
-            fillPaint.color = PixelTheme.OUTLINE
-            canvas.drawRect(
-                inner.left.toFloat(), barTop.toFloat(),
-                inner.right.toFloat(), (barTop + barH).toFloat(), fillPaint,
-            )
-            fillPaint.color = PixelTheme.GREEN_XP
-            val fillW = (inner.width() * progress.coerceIn(0f, 1f)).toInt()
-            if (fillW > 0) {
-                canvas.drawRect(
-                    inner.left.toFloat(), barTop.toFloat(),
-                    (inner.left + fillW).toFloat(), (barTop + barH).toFloat(), fillPaint,
-                )
+            val barH = 8f * d
+            val padSide = 18f * d
+            val barTop = inner.bottom - barH - 12f * d
+            val barLeft = inner.left + padSide
+            val barRight = inner.right - padSide
+            smooth.color = Color.argb(120, 255, 255, 255)
+            canvas.drawRoundRect(barLeft, barTop, barRight, barTop + barH, barH / 2f, barH / 2f, smooth)
+            val fillW = (barRight - barLeft) * progress.coerceIn(0f, 1f)
+            if (fillW > 0f) {
+                smooth.color = PixelTheme.GREEN_XP
+                canvas.drawRoundRect(barLeft, barTop, barLeft + fillW, barTop + barH, barH / 2f, barH / 2f, smooth)
             }
         }
 
-        // connection LED in the top-right corner of the frame
-        val ledSize = unit * 2
-        val ledX = inner.right - ledSize - unit
-        val ledY = inner.top + unit
-        fillPaint.color = if (connected) PixelTheme.GREEN_XP else PixelTheme.SLOT
-        canvas.drawRect(ledX.toFloat(), ledY.toFloat(), (ledX + ledSize).toFloat(), (ledY + ledSize).toFloat(), fillPaint)
+        // connection LED in the top-right corner of the screen
+        val ledR = 4f * d
+        val ledX = inner.right - ledR - 12f * d
+        val ledY = inner.top + ledR + 12f * d
+        smooth.color = if (connected) PixelTheme.ACCENT else Color.argb(90, 140, 165, 200)
+        canvas.drawCircle(ledX, ledY, ledR, smooth)
         if (connected) {
-            fillPaint.color = PixelTheme.lighten(PixelTheme.GREEN_XP, 1.15f)
-            canvas.drawRect(ledX.toFloat(), ledY.toFloat(), (ledX + ledSize).toFloat(), (ledY + (ledSize / 2)).toFloat(), fillPaint)
+            canvas.drawCircle(ledX - ledR * 0.3f, ledY - ledR * 0.3f, ledR * 0.32f, Paint().apply {
+                isAntiAlias = true
+                color = Color.argb(190, 255, 255, 255)
+            })
         }
     }
 
@@ -123,11 +129,12 @@ class PanelPreviewView(context: Context) : View(context) {
             for (x in 0 until cells) {
                 val u = x / (cells - 1f)
                 val v = y / (cells - 1f)
-                val wave = kotlin.math.sin(u * 3.14159f * 2f + v * 4f) * 0.5f + 0.5f
-                bmp.setPixel(
-                    x, y,
-                    Color.HSVToColor(floatArrayOf((u * 300f + v * 60f) % 360f, 0.85f, 0.22f + wave * 0.62f)),
-                )
+                val glow = (kotlin.math.sin(u * 5.2f + v * 3.1f) * 0.18f + 0.5f).coerceIn(0f, 1f)
+                val r = (32 + 70 * glow).toInt()
+                val g = (92 + 110 * glow).toInt()
+                val b = (168 + 70 * glow).toInt()
+                val edge = if (x == 0 || y == 0 || x == cells - 1 || y == cells - 1) 0.55f else 1f
+                bmp.setPixel(x, y, Color.rgb((r * edge).toInt(), (g * edge).toInt(), (b * edge).toInt()))
             }
         }
         pattern = bmp

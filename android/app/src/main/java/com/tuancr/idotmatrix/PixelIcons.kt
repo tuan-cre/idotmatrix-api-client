@@ -1,525 +1,312 @@
 package com.tuancr.idotmatrix
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
-import android.util.AttributeSet
 import android.view.View
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
 
 /**
- * 16x16 pixel icons drawn from character grids (original art, code-rendered
- * bitmaps with nearest-neighbour scaling so they stay crisp at any size).
- * '.' = transparent; letters map to the shared palette below.
+ * Clean line icons drawn from simple 24x24 vector strokes (no assets, no
+ * pixel art). Tint defaults to the blue accent so icons stay light and calm.
  */
 object PixelIcons {
 
-    private val palette = mapOf(
-        'K' to Color.rgb(24, 28, 37),
-        'W' to Color.rgb(230, 235, 241),
-        'N' to Color.rgb(224, 237, 246),
-        'G' to Color.rgb(110, 156, 92),
-        'g' to Color.rgb(133, 181, 116),
-        'D' to Color.rgb(76, 112, 64),
-        'S' to Color.rgb(140, 148, 160),
-        's' to Color.rgb(90, 98, 112),
-        'B' to Color.rgb(122, 92, 69),
-        'b' to Color.rgb(162, 126, 95),
-        'Y' to Color.rgb(216, 188, 114),
-        'y' to Color.rgb(230, 200, 110),
-        'R' to Color.rgb(191, 107, 98),
-        'r' to Color.rgb(209, 138, 123),
-        'C' to Color.rgb(127, 209, 212),
-        'c' to Color.rgb(109, 176, 188),
-        'U' to Color.rgb(95, 127, 181),
-        'u' to Color.rgb(143, 168, 207),
-        'P' to Color.rgb(138, 115, 184),
-        'p' to Color.rgb(201, 143, 184),
-        'O' to Color.rgb(212, 147, 85),
-    )
-
-    private val grids: Map<String, List<String>> = mapOf(
-        "home" to listOf(
-            ".......KK.......",
-            "......KNNK......",
-            ".....KNNNNK.....",
-            "....KNNggNNK....",
-            "...KNNggggNNK...",
-            "..KNNNggNNNNGDK.",
-            ".KNNNNNNNNNNKDK.",
-            ".KSSSSSSSSSSKDK.",
-            "..KSKSSSSKSK....",
-            "..KSKSSSSKSK....",
-            "..KSKSSSSKSK....",
-            "..KSKSSSSKSK....",
-            "..KKKKKKKKKK....",
-        ),
-        "chest" to listOf(
-            "..KKKKKKKKKKKK..",
-            ".KBBBBBBBBBBBBK.",
-            ".KBYYYYYYYYBBBK.",
-            ".KBBBBBBBBBBBBK.",
-            ".KKKKKKKKKKKKKK.",
-            ".KBbbbbbbbbbbBK.",
-            ".KBbbKKYYKKbbBK.",
-            ".KBbbKYYYYKbbBK.",
-            ".KBbbKKYYKKbbBK.",
-            ".KBbbbbbbbbbbBK.",
-            ".KBBBBBBBBBBBBK.",
-            "..KKKKKKKKKKKK..",
-        ),
-        "cloud" to listOf(
-            "......KKKK......",
-            "....KKNNNNKK....",
-            "..KNNNNNNNNNK...",
-            ".KNNNKGNNNNNNK..",
-            ".KNNNNNNNNNNNNK.",
-            "KNNNNNNNNNNNNNNK",
-            "KNNNNGNNNNNNNNNK",
-            ".KKKKKKKKKKKKKK.",
-        ),
-        "music" to listOf(
-            "..........KKKK..",
-            ".........KNNNK..",
-            ".........KNNNK..",
-            ".........KNNNK..",
-            ".........KNNNK..",
-            ".........KNNNK..",
-            ".....KKK.KNNNK..",
-            "....KNNNK.KNNNK.",
-            "...KNNbbK.KNNNK.",
-            "...KbYYbK.KKKKK.",
-            "...KbYYbK.......",
-            "....KKKKK.......",
-        ),
-        "gear" to listOf(
-            ".....KK.KK......",
-            "...KSSKSSK......",
-            "..KSSSSSSSSK....",
-            ".KSSKKKKKKSSK...",
-            "KSSKSSSSSSKSSK..",
-            ".KSKSsKKsKSK....",
-            ".KSKSsKKsKSK....",
-            "KSSKSSSSSSKSSK..",
-            ".KSSKKKKKKSSK...",
-            "..KSSSSSSSSK....",
-            "...KSSKSSK......",
-            ".....KK.KK......",
-        ),
-        "picture" to listOf(
-            ".KKKKKKKKKKKKKK.",
-            "KNNNNNNNNNNNNNNK",
-            "KNYYNNNNNNNNNNNK",
-            "KNNYYNNKKNNNNNNK",
-            "KNNNNKNNNNKKNNNK",
-            "KNNKNNKNNKNNNGNK",
-            "KNKNNNNNKGNNNGNK",
-            "KNNNNNGGGGGGGGNK",
-            "KNNNGGGGGGGGGGNK",
-            "KGGGGGGGGGGGGGGK",
-            ".KKKKKKKKKKKKKK.",
-        ),
-        "play" to listOf(
-            "....KK..........",
-            "....KRRK........",
-            "....KRRRK.......",
-            "....KRRRRK......",
-            "....KRRRRRK.....",
-            "....KRRRRRRK....",
-            "....KRRRRRRRK...",
-            "....KRRRRRRK....",
-            "....KRRRRRK.....",
-            "....KRRRRK......",
-            "....KRRRK.......",
-            "....KRRK........",
-        ),
-        "pause" to listOf(
-            "....KKK..KKK....",
-            "....KNNK.KNNK...",
-            "....KNNK.KNNK...",
-            "....KNNK.KNNK...",
-            "....KNNK.KNNK...",
-            "....KNNK.KNNK...",
-            "....KNNK.KNNK...",
-            "....KNNK.KNNK...",
-            "....KNNK.KNNK...",
-            "....KKK..KKK....",
-        ),
-        "stop" to listOf(
-            "....KKKKKKKK....",
-            "....KRRRRRRK....",
-            "....KRRRRRRK....",
-            "....KRRRRRRK....",
-            "....KRRRRRRK....",
-            "....KRRRRRRK....",
-            "....KRRRRRRK....",
-            "....KRRRRRRK....",
-            "....KKKKKKKK....",
-        ),
-        "text" to listOf(
-            "..KKKKKKKKKKKK..",
-            ".KNNNNNNNNNNNNK.",
-            ".KNKKKKKKKKKNNK.",
-            ".KNNKKKKKKKNNK..",
-            "..KNNKKKKNNK....",
-            "...KNNNNNNK.....",
-            "....KNNNNK......",
-            "....KNNNNK......",
-            "...KNNNNNNK.....",
-            "..KNNNNNNNNK....",
-            "..KKKKKKKKKK....",
-        ),
-        "pencil" to listOf(
-            "...........KK...",
-            "..........KYYK..",
-            ".........KYYYK..",
-            "........KYYYK...",
-            ".......KYYYK....",
-            "......KYYYK.....",
-            ".....KYYYK......",
-            "....KYYYK.......",
-            "...KYYYK........",
-            "..KRRRK.........",
-            ".KbBBbK.........",
-            "..KKKK..........",
-        ),
-        "clock" to listOf(
-            ".....KKKKKK.....",
-            "...KKNNNNNNKK...",
-            "..KNNNNNNNNNNK..",
-            ".KNNNKKKKNNNNK..",
-            ".KNNKNNNNKNNNK..",
-            ".KNNKNNNNKNNNK..",
-            "KNNNKKKKKKNNNNK.",
-            "KNNNNNNKNNNNNNK.",
-            "KNNNNNKNNNNNNNK.",
-            ".KNNNNNNNNNNNK..",
-            ".KNNKNNNNKNNNK..",
-            "..KNNKNNKNNNK...",
-            "...KKNNNNNNKK...",
-            ".....KKKKKK.....",
-        ),
-        "hourglass" to listOf(
-            ".KKKKKKKKKKKKKK.",
-            ".KCCCCCCCCCCCCK.",
-            "..KCCCCCCCCCCK..",
-            "...KCCCCCCCCK...",
-            "....KCCCCCCK....",
-            ".....KCCCCK.....",
-            ".....KCCCCK.....",
-            "....KCCCCCCK....",
-            "...KCCCCCCCCK...",
-            "..KCCCCCCCCCCK..",
-            ".KCCCCCCCCCCCCK.",
-            ".KKKKKKKKKKKKKK.",
-        ),
-        "stopwatch" to listOf(
-            ".......KK.......",
-            "......KYYK......",
-            ".....KYYYYK.....",
-            "....KKKKKKKK....",
-            "...KSSSSSSSSK...",
-            "..KSKSSSSKSKSK..",
-            "..KSKSssKSSKSK..",
-            "..KSKSssKSSKSK..",
-            "..KSKSSSSSSKSK..",
-            "...KSSSSSSSSK...",
-            "...KKKKKKKKKK...",
-        ),
-        "scoreboard" to listOf(
-            ".KKKKKKKKKKKKKK.",
-            "KNNNNNNNNNNNNNNK",
-            "KNRNKNNNNKNGNKPK",
-            "KNRNKNNNNKNGNKPK",
-            "KNNNKNNNNKNNNKPK",
-            "KNNNNNNNNNNNNNNK",
-            "KNKNNKNNKNNKNNNK",
-            "KNKNNKNNKNNKNNNK",
-            "KNNNNNNNNNNNNNNK",
-            ".KKKKKKKKKKKKKK.",
-        ),
-        "palette" to listOf(
-            ".....KKKKKK.....",
-            "...KKCCCCCCKK...",
-            "..KCCCCCCCCCCK..",
-            ".KCCKRRKYYKCcCK.",
-            ".KCKKKKKKKCKccK.",
-            "KCCCKKKKKKCCCcK.",
-            "KCCCCCCCCCCCCcK.",
-            ".KCCCKKKCCCCccK.",
-            "..KCCCCCCCCccK..",
-            "...KKCCCCccKK...",
-            ".....KKKKKK.....",
-        ),
-        "bell" to listOf(
-            ".......KK.......",
-            "......KYYK......",
-            ".....KYYYYK.....",
-            "....KYYYYYYK....",
-            "...KYYYYYYYYK...",
-            "...KYKYYYKYK....",
-            "...KYYYYYYYYK...",
-            "..KYYYYYYYYYYK..",
-            "..KKKKKKKKKKKK..",
-            ".......KK.......",
-            "......KYYK......",
-        ),
-        "box" to listOf(
-            ".KKKKKKKKKKKKKK.",
-            "KBBBBBBBBBBBBBBK",
-            "KBBKBBBBBBKBBBK.",
-            "KKKKKKKKKKKKKKKK",
-            ".KBBBBBBBBBBBBK.",
-            ".KBbBBBBBBBBbBK.",
-            ".KBbbBBBBBBbbBK.",
-            ".KBBBBBBBBBBBBK.",
-            ".KBBBKBBBKBBBK..",
-            "..KKKKKKKKKKKK..",
-        ),
-        "snowflake" to listOf(
-            "....K....K......",
-            ".....K..K.......",
-            "N.K.KNNK.K.N....",
-            ".K.KNNNNK.K.....",
-            "..KNNNNNNK......",
-            "NNNNNNNNNNNNNNN.",
-            "..KNNNNNNK......",
-            ".K.KNNNNK.K.....",
-            "N.K.KNNK.K.N....",
-            ".....K..K.......",
-            "....K....K......",
-        ),
-        "power" to listOf(
-            "......KOK.......",
-            ".....KOOK.......",
-            ".....KOKK.......",
-            "....KOKOK.......",
-            "....KKKKK.......",
-            "...KOOOOOK......",
-            "..KOOOOOOOK.....",
-            "..KOKKKKKOK.....",
-            "..KOK...KOK.....",
-            "...KOK.KOK......",
-            "....KKKKK.......",
-        ),
-        "scan" to listOf(
-            ".KKK........KKK.",
-            "KNNNK......KNNNK",
-            "KNNK........KNNK",
-            ".KKK...CC...KKK.",
-            "......CCCC......",
-            "...CC.CC.CC.....",
-            "......CCCC......",
-            ".KKK........KKK.",
-            "KNNNK......KNNNK",
-            "KNNK........KNNK",
-            ".KKK........KKK.",
-        ),
-        "trash" to listOf(
-            ".....KKKKKK.....",
-            "......KRRK......",
-            "....KKKKKKKK....",
-            "...KSSSSSSSSK...",
-            "...KSKSKSKSK....",
-            "...KSKSKSKSK....",
-            "...KSKSKSKSK....",
-            "...KSKSKSKSK....",
-            "....KKKKKKKK....",
-        ),
-        "mic" to listOf(
-            ".......KK.......",
-            "......KSSK......",
-            "......KSSK......",
-            ".....KSSSSK.....",
-            ".....KSSSSK.....",
-            ".....KSSSSK.....",
-            ".....KSSSSK.....",
-            "....KKSSSSKK....",
-            "...KSSSSSSSSK...",
-            "...KSKSSSSKSK...",
-            "....KKKRRKKK....",
-            ".......KK.......",
-        ),
-        "upload" to listOf(
-            ".......KK.......",
-            "......KNNK......",
-            ".....KNNNNK.....",
-            "....KNNNNNNK....",
-            "...KNNNNNNNNK...",
-            ".......KK.......",
-            ".......KK.......",
-            ".......KK.......",
-            ".......KK.......",
-            ".....KKKKKK.....",
-            "....KNNNNNNK....",
-        ),
-        "download" to listOf(
-            ".......KK.......",
-            ".......KK.......",
-            ".......KK.......",
-            ".......KK.......",
-            "...KNNNNNNNNK...",
-            "....KNNNNNNK....",
-            ".....KNNNNK.....",
-            "......KNNK......",
-            ".......KK.......",
-            ".....KKKKKK.....",
-        ),
-        "back" to listOf(
-            "..........KK....",
-            ".........KNNK...",
-            "........KNNNK...",
-            ".......KNNNNK...",
-            "......KNNNNNK...",
-            ".....KNNNNNNK...",
-            "....KNNNNNNNKKKK",
-            ".....KNNNNNNK...",
-            "......KNNNNNK...",
-            ".......KNNNNK...",
-            "........KNNNK...",
-            ".........KNNK...",
-            "..........KK....",
-        ),
-        "plus" to listOf(
-            ".......KK.......",
-            ".......KK.......",
-            ".......KK.......",
-            ".....KKKKKK.....",
-            "....KNNNNNNK....",
-            "....KNNNNNNK....",
-            ".....KKKKKK.....",
-            ".......KK.......",
-            ".......KK.......",
-            ".......KK.......",
-        ),
-        "check" to listOf(
-            ".............KK.",
-            "............KGGK",
-            "...........KGGK.",
-            "..........KGGK..",
-            "...KK.....KGGK..",
-            "..KGGK...KGGK...",
-            ".KGGGGK.KGGK....",
-            ".KGGGGGGGGK.....",
-            "..KKKKKKKK......",
-        ),
-        "x" to listOf(
-            ".KK..........KK.",
-            "..KNNK....KNNK..",
-            "...KNNK..KNNK...",
-            "....KNNKKNNK....",
-            ".....KNNNNK.....",
-            "......KNNK......",
-            ".....KNNNNK.....",
-            "....KNNKKNNK....",
-            "...KNNK..KNNK...",
-            "..KNNK....KNNK..",
-            ".KK..........KK.",
-        ),
-        "chevron_down" to listOf(
-            ".KK..........KK.",
-            "..KNNK....KNNK..",
-            "...KNNK..KNNK...",
-            "....KNNK.KNNK...",
-            ".....KNNNNK.....",
-            "......KNNK......",
-        ),
-        "chevron_right" to listOf(
-            ".KKK............",
-            ".KNNNK..........",
-            ".KNNNNK.........",
-            ".KNNNNNK........",
-            ".KNNNNNNK.......",
-            ".KNNNNNNNK......",
-            ".KNNNNNNK.......",
-            ".KNNNNNK........",
-            ".KNNNNK.........",
-            ".KNNNK..........",
-            ".KKK............",
-        ),
-        "sun" to listOf(
-            ".......KK.......",
-            "....KYYKKYYK....",
-            "..KYYYYYYYYYYK..",
-            ".KYYKKKKKKKKYYK.",
-            ".KYKYYYYYYYYKYK.",
-            ".KYKYKYYYYKYKYK.",
-            ".KYKYYYYYYYYKYK.",
-            ".KYYKKKKKKKKYYK.",
-            "..KYYYYYYYYYYK..",
-            "....KYYKKYYK....",
-            ".......KK.......",
-        ),
-        "note" to listOf(
-            ".....KKKKKK.....",
-            "....KNNNNNNK....",
-            "....KNNNNNNK....",
-            "....KNKKKKNN....",
-            "....KNNNNNNK....",
-            "....KNNNNNNK....",
-            ".....KKKKKK.....",
-        ),
-        "flame" to listOf(
-            ".......KK.......",
-            "......KOOK......",
-            ".....KOORROK....",
-            ".....KORROOK....",
-            "....KORRYROK....",
-            "....KORRRROK....",
-            "....KOORROOK....",
-            ".....KKKKKK.....",
-        ),
-        "sparkles" to listOf(
-            ".......KK.......",
-            "......KYYK......",
-            "..K...KYYK...K..",
-            ".KYK.KYYYYK.KYK.",
-            "..K.KYYYYYYK.K..",
-            "....KYYYYYYK....",
-            "..K.KYYYYYYK.K..",
-            ".KYK.KYYYYK.KYK.",
-            "..K...KYYK...K..",
-            "......KYYK......",
-            ".......KK.......",
-        ),
-        "film" to listOf(
-            ".KKKKKKKKKKKKKK.",
-            "KNNKRRRRRRRRKNNK",
-            "KNNKRRKKKKRRKNNK",
-            "KNNKRRRRRRRRKNNK",
-            "KNNKRRKKKKRRKNNK",
-            "KNNKRRRRRRRRKNNK",
-            "KNNKRRKKKKRRKNNK",
-            "KNNKRRRRRRRRKNNK",
-            ".KKKKKKKKKKKKKK.",
-        ),
-    )
-
-    private val bitmapCache = HashMap<String, Bitmap>()
-
-    fun bitmap(name: String): Bitmap {
-        bitmapCache[name]?.let { return it }
-        val rows = grids[name] ?: grids.getValue("note")
-        val height = rows.size
-        val width = rows.maxOf { it.length }
-        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        for (y in rows.indices) {
-            val row = rows[y]
-            for (x in row.indices) {
-                val color = palette[row[x]] ?: continue
-                bmp.setPixel(x, y, color)
-            }
+    fun draw(canvas: Canvas, icon: String, left: Float, top: Float, size: Float, color: Int) {
+        if (size <= 0f) return
+        canvas.save()
+        canvas.translate(left, top)
+        val scale = size / 24f
+        canvas.scale(scale, scale)
+        val stroke = Paint().apply {
+            isAntiAlias = true
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            strokeWidth = 1.9f
+            this.color = color
         }
-        bitmapCache[name] = bmp
-        return bmp
+        val fill = Paint().apply {
+            isAntiAlias = true
+            style = Paint.Style.FILL
+            this.color = color
+        }
+        drawIcon(canvas, icon, stroke, fill)
+        canvas.restore()
     }
 
-    fun has(name: String): Boolean = grids.containsKey(name)
+    private fun drawIcon(c: Canvas, icon: String, s: Paint, f: Paint) {
+        when (icon) {
+            "home" -> {
+                c.poly(s, 3f, 11f, 12f, 3f, 21f, 11f)
+                c.poly(s, 5.5f, 9.5f, 5.5f, 20.5f, 18.5f, 20.5f, 18.5f, 9.5f)
+                c.poly(s, 10f, 20.5f, 10f, 14f, 14f, 14f, 14f, 20.5f)
+            }
+            "chest", "box" -> {
+                c.rrect(s, 3f, 6f, 21f, 20f, 3f)
+                c.line(s, 3f, 11f, 21f, 11f)
+                c.rrect(s, 10f, 11f, 14f, 14.5f, 1.2f)
+            }
+            "cloud" -> {
+                val p = Path().apply {
+                    moveTo(7f, 18f)
+                    cubicTo(3.2f, 18f, 3f, 13.2f, 6.5f, 12.8f)
+                    cubicTo(7f, 8.2f, 13.5f, 7.5f, 15.2f, 11.8f)
+                    cubicTo(19.6f, 11.8f, 20f, 18f, 16.2f, 18f)
+                    close()
+                }
+                c.drawPath(p, s)
+            }
+            "music", "note" -> {
+                c.circ(s, 7f, 17f, 2.8f)
+                c.circ(s, 17f, 15f, 2.8f)
+                c.poly(s, 9.8f, 17f, 9.8f, 5f, 19.8f, 3f, 19.8f, 15f)
+                c.line(s, 9.8f, 8f, 19.8f, 6f)
+            }
+            "gear" -> {
+                c.circ(s, 12f, 12f, 3f)
+                c.circ(s, 12f, 12f, 6.6f)
+                for (i in 0 until 8) {
+                    val a = Math.toRadians(i * 45.0)
+                    val x1 = (12f + cos(a).toFloat() * 6.6f).toFloat()
+                    val y1 = (12f + sin(a).toFloat() * 6.6f).toFloat()
+                    val x2 = (12f + cos(a).toFloat() * 9.2f).toFloat()
+                    val y2 = (12f + sin(a).toFloat() * 9.2f).toFloat()
+                    c.line(s, x1, y1, x2, y2)
+                }
+            }
+            "picture" -> {
+                c.rrect(s, 3f, 4.5f, 21f, 19.5f, 2.5f)
+                c.circ(s, 8.2f, 9.3f, 1.5f)
+                c.poly(s, 3.5f, 18f, 9f, 12.2f, 13f, 16.2f, 16f, 13.2f, 20.5f, 18f)
+            }
+            "play" -> {
+                val p = Path().apply { moveTo(8f, 5f); lineTo(19.5f, 12f); lineTo(8f, 19f); close() }
+                c.drawPath(p, f)
+            }
+            "pause" -> {
+                c.rrect(f, 7f, 5f, 10.2f, 19f, 1.4f)
+                c.rrect(f, 13.8f, 5f, 17f, 19f, 1.4f)
+            }
+            "stop" -> c.rrect(f, 6f, 6f, 18f, 18f, 2.2f)
+            "text" -> {
+                c.line(s, 5f, 6f, 19f, 6f)
+                c.line(s, 12f, 6f, 12f, 19f)
+                c.line(s, 9f, 19f, 15f, 19f)
+            }
+            "pencil" -> {
+                c.poly(s, 4f, 20f, 5f, 15.6f, 16.2f, 4.4f, 19.6f, 7.8f, 8.4f, 19f, 4f, 20f)
+                c.line(s, 14.6f, 6f, 18f, 9.4f)
+            }
+            "clock" -> {
+                c.circ(s, 12f, 12f, 8.5f)
+                c.poly(s, 12f, 7.2f, 12f, 12f, 15.8f, 14.2f)
+            }
+            "hourglass" -> {
+                c.line(s, 6.5f, 4f, 17.5f, 4f)
+                c.line(s, 6.5f, 20f, 17.5f, 20f)
+                val p = Path().apply {
+                    moveTo(7.5f, 4f)
+                    cubicTo(7.5f, 9.5f, 12f, 10f, 12f, 12f)
+                    cubicTo(12f, 14f, 7.5f, 14.5f, 7.5f, 20f)
+                    moveTo(16.5f, 4f)
+                    cubicTo(16.5f, 9.5f, 12f, 10f, 12f, 12f)
+                    cubicTo(12f, 14f, 16.5f, 14.5f, 16.5f, 20f)
+                }
+                c.drawPath(p, s)
+            }
+            "stopwatch" -> {
+                c.circ(s, 12f, 13f, 7f)
+                c.poly(s, 12f, 13f, 12f, 9f)
+                c.line(s, 10f, 3f, 14f, 3f)
+                c.line(s, 12f, 3f, 12f, 6f)
+                c.line(s, 18.2f, 5f, 20f, 6.8f)
+            }
+            "scoreboard" -> {
+                c.rrect(s, 4f, 4f, 20f, 20f, 2.5f)
+                c.line(s, 8f, 9f, 16f, 9f)
+                c.line(s, 8f, 12.8f, 16f, 12.8f)
+                c.line(s, 8f, 16.2f, 13f, 16.2f)
+            }
+            "palette" -> {
+                val p = Path().apply {
+                    moveTo(12f, 3.5f)
+                    cubicTo(6.5f, 3.5f, 3f, 7.5f, 3f, 12f)
+                    cubicTo(3f, 17.5f, 7.5f, 21f, 12.5f, 21f)
+                    cubicTo(15.5f, 21f, 16.5f, 18.8f, 15.4f, 17.2f)
+                    cubicTo(14.4f, 15.6f, 15.5f, 14f, 17.5f, 14f)
+                    cubicTo(20.5f, 14f, 21.5f, 12f, 21.2f, 10f)
+                    cubicTo(20.5f, 6f, 16.8f, 3.5f, 12f, 3.5f)
+                    close()
+                }
+                c.drawPath(p, s)
+                c.circ(f, 8f, 9f, 1.2f)
+                c.circ(f, 12f, 7f, 1.2f)
+                c.circ(f, 16f, 9f, 1.2f)
+                c.circ(f, 8f, 13.5f, 1.2f)
+            }
+            "bell" -> {
+                val p = Path().apply {
+                    moveTo(6f, 17f)
+                    cubicTo(8f, 15f, 7f, 12f, 8f, 9f)
+                    cubicTo(9f, 6f, 10.5f, 5f, 12f, 5f)
+                    cubicTo(13.5f, 5f, 15f, 6f, 16f, 9f)
+                    cubicTo(17f, 12f, 16f, 15f, 18f, 17f)
+                    close()
+                }
+                c.drawPath(p, s)
+                c.line(s, 6f, 17f, 18f, 17f)
+                c.circ(f, 12f, 20f, 1.3f)
+                c.line(s, 12f, 3f, 12f, 5f)
+            }
+            "snowflake" -> {
+                for (i in 0 until 3) {
+                    val a = Math.toRadians(i * 60.0)
+                    val dx = cos(a).toFloat()
+                    val dy = sin(a).toFloat()
+                    c.line(s, 12f - dx * 8f, 12f - dy * 8f, 12f + dx * 8f, 12f + dy * 8f)
+                    for (sign in listOf(-1f, 1f)) {
+                        val ex = 12f + sign * dx * 8f
+                        val ey = 12f + sign * dy * 8f
+                        val bx = 12f + sign * dx * 5.4f
+                        val by = 12f + sign * dy * 5.4f
+                        c.line(s, ex, ey, bx + dy * 2.2f, by - dx * 2.2f)
+                        c.line(s, ex, ey, bx - dy * 2.2f, by + dx * 2.2f)
+                    }
+                }
+            }
+            "power" -> {
+                val p = Path().apply {
+                    addArc(RectF(4.5f, 5f, 19.5f, 20f), -55f, 290f)
+                }
+                c.drawPath(p, s)
+                c.line(s, 12f, 3f, 12f, 11.5f)
+            }
+            "scan" -> {
+                c.poly(s, 4f, 9f, 4f, 4f, 9f, 4f)
+                c.poly(s, 15f, 4f, 20f, 4f, 20f, 9f)
+                c.poly(s, 20f, 15f, 20f, 20f, 15f, 20f)
+                c.poly(s, 9f, 20f, 4f, 20f, 4f, 15f)
+                c.circ(f, 12f, 12f, 2.2f)
+            }
+            "trash" -> {
+                c.line(s, 4f, 6.8f, 20f, 6.8f)
+                c.poly(s, 9f, 6.8f, 9f, 3.8f, 15f, 3.8f, 15f, 6.8f)
+                c.poly(s, 6.2f, 6.8f, 7.2f, 20.2f, 16.8f, 20.2f, 17.8f, 6.8f)
+                c.line(s, 10f, 10.5f, 10f, 16.5f)
+                c.line(s, 14f, 10.5f, 14f, 16.5f)
+            }
+            "mic" -> {
+                c.rrect(s, 9f, 2.5f, 15f, 12.5f, 3f)
+                val p = Path().apply {
+                    moveTo(5.5f, 11f)
+                    cubicTo(5.5f, 17.5f, 8.5f, 19.5f, 12f, 19.5f)
+                    cubicTo(15.5f, 19.5f, 18.5f, 17.5f, 18.5f, 11f)
+                }
+                c.drawPath(p, s)
+                c.line(s, 12f, 19.5f, 12f, 22f)
+                c.line(s, 8.5f, 22f, 15.5f, 22f)
+            }
+            "upload" -> {
+                c.line(s, 12f, 16f, 12f, 4f)
+                c.poly(s, 7.5f, 8.5f, 12f, 4f, 16.5f, 8.5f)
+                c.poly(s, 4.5f, 15.5f, 4.5f, 20f, 19.5f, 20f, 19.5f, 15.5f)
+            }
+            "download" -> {
+                c.line(s, 12f, 4f, 12f, 16f)
+                c.poly(s, 7.5f, 11.5f, 12f, 16f, 16.5f, 11.5f)
+                c.poly(s, 4.5f, 15.5f, 4.5f, 20f, 19.5f, 20f, 19.5f, 15.5f)
+            }
+            "back" -> c.poly(s, 15f, 4.5f, 7.5f, 12f, 15f, 19.5f)
+            "plus" -> {
+                c.line(s, 12f, 5f, 12f, 19f)
+                c.line(s, 5f, 12f, 19f, 12f)
+            }
+            "check" -> c.poly(s, 4.5f, 12f, 9.5f, 17f, 19.5f, 6.5f)
+            "x" -> {
+                c.line(s, 6f, 6f, 18f, 18f)
+                c.line(s, 18f, 6f, 6f, 18f)
+            }
+            "chevron_down" -> c.poly(s, 6f, 9f, 12f, 15f, 18f, 9f)
+            "chevron_right" -> c.poly(s, 9f, 6f, 15f, 12f, 9f, 18f)
+            "chevron_left" -> c.poly(s, 15f, 6f, 9f, 12f, 15f, 18f)
+            "sun" -> {
+                c.circ(s, 12f, 12f, 4f)
+                for (i in 0 until 8) {
+                    val a = Math.toRadians(i * 45.0)
+                    val dx = cos(a).toFloat()
+                    val dy = sin(a).toFloat()
+                    c.line(s, 12f + dx * 6.3f, 12f + dy * 6.3f, 12f + dx * 8.6f, 12f + dy * 8.6f)
+                }
+            }
+            "flame" -> {
+                val p = Path().apply {
+                    moveTo(12f, 3f)
+                    cubicTo(15f, 7f, 18.5f, 9f, 18.5f, 14f)
+                    cubicTo(18.5f, 18f, 15.5f, 21f, 12f, 21f)
+                    cubicTo(8.5f, 21f, 5.5f, 18f, 5.5f, 14f)
+                    cubicTo(5.5f, 11f, 7.5f, 9f, 8.8f, 7f)
+                    cubicTo(9.4f, 8.6f, 10.6f, 9.2f, 11f, 8f)
+                    cubicTo(11.4f, 6.2f, 11.6f, 4.6f, 12f, 3f)
+                    close()
+                }
+                c.drawPath(p, s)
+            }
+            "sparkles" -> {
+                sparkle(c, s, 12f, 7f, 3.8f)
+                sparkle(c, s, 6.5f, 16f, 2.2f)
+                sparkle(c, s, 17.5f, 16.5f, 2.4f)
+            }
+            "film" -> {
+                c.rrect(s, 3.5f, 5f, 20.5f, 19f, 2.5f)
+                c.line(s, 8f, 5f, 8f, 19f)
+                c.line(s, 16f, 5f, 16f, 19f)
+                c.line(s, 8f, 9.5f, 16f, 9.5f)
+                c.line(s, 8f, 14.5f, 16f, 14.5f)
+            }
+            else -> {
+                c.circ(s, 12f, 12f, 7.5f)
+                c.circ(f, 12f, 12f, 1.5f)
+            }
+        }
+    }
+
+    private fun sparkle(c: Canvas, s: Paint, cx: Float, cy: Float, r: Float) {
+        c.line(s, cx - r, cy, cx + r, cy)
+        c.line(s, cx, cy - r, cx, cy + r)
+        val d = r * 0.38f
+        c.line(s, cx - d, cy - d, cx + d, cy + d)
+        c.line(s, cx + d, cy - d, cx - d, cy + d)
+    }
+
+    private fun Canvas.line(s: Paint, x1: Float, y1: Float, x2: Float, y2: Float) {
+        drawLine(x1, y1, x2, y2, s)
+    }
+
+    private fun Canvas.circ(p: Paint, cx: Float, cy: Float, r: Float) {
+        drawCircle(cx, cy, r, p)
+    }
+
+    private fun Canvas.rrect(p: Paint, l: Float, t: Float, r: Float, b: Float, rad: Float) {
+        drawRoundRect(RectF(l, t, r, b), rad, rad, p)
+    }
+
+    private fun Canvas.poly(p: Paint, vararg pts: Float) {
+        val path = Path()
+        path.moveTo(pts[0], pts[1])
+        var i = 2
+        while (i + 1 < pts.size) {
+            path.lineTo(pts[i], pts[i + 1])
+            i += 2
+        }
+        drawPath(path, p)
+    }
 }
 
-/** Crisp pixel icon view (nearest-neighbour bitmap scaling). */
 class PixelIconView(ctx: Context) : View(ctx) {
 
     var icon: String = "note"
@@ -528,7 +315,11 @@ class PixelIconView(ctx: Context) : View(ctx) {
             invalidate()
         }
 
-    private val paint = Paint().apply { isFilterBitmap = false; isAntiAlias = false }
+    var tint: Int = PixelTheme.ACCENT
+        set(value) {
+            field = value
+            invalidate()
+        }
 
     init {
         isFocusable = false
@@ -536,11 +327,10 @@ class PixelIconView(ctx: Context) : View(ctx) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val bmp = PixelIcons.bitmap(icon)
-        val side = minOf(width, height).toFloat()
+        val side = min(width, height).toFloat()
         if (side <= 0f) return
         val left = (width - side) / 2f
         val top = (height - side) / 2f
-        canvas.drawBitmap(bmp, null, RectF(left, top, left + side, top + side), paint)
+        PixelIcons.draw(canvas, icon, left, top, side, tint)
     }
 }
