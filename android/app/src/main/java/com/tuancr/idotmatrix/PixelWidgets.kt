@@ -110,6 +110,9 @@ open class PixelButton(ctx: Context) : Button(ctx) {
         gravity = Gravity.CENTER
         minHeight = PixelTheme.dp(ctx, 36)
         minimumWidth = 0
+        // The Material button style floors every Button at 48dp via
+        // android:minimumHeight; setMinHeight alone cannot go below it.
+        minimumHeight = 0
         // Material's default button elevation animator draws shadows under our
         // translucent glass fills, which shows as a pale patch behind the label.
         stateListAnimator = null

@@ -32,6 +32,7 @@ import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.FrameLayout
 import android.widget.GridView
@@ -3956,8 +3957,10 @@ class MainActivity : Activity() {
             val tile = FrameLayout(this@MainActivity).apply {
                 background = PixelBevelDrawable(Color.rgb(22, 37, 62))
                 clipToOutline = true
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                // GridView items cannot use MATCH_PARENT height (it collapses to
+                // wrap-content); an explicit height keeps tiles square-ish.
+                layoutParams = AbsListView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 96)
                 )
             }
             val placeholder = PixelIconView(this@MainActivity).apply {
