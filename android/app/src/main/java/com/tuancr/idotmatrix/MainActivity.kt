@@ -524,12 +524,12 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                    leftMargin = PixelTheme.dp(this@MainActivity, 2)
-                    rightMargin = PixelTheme.dp(this@MainActivity, 2)
+                    leftMargin = PixelTheme.dp(this@MainActivity, 1)
+                    rightMargin = PixelTheme.dp(this@MainActivity, 1)
                 }
                 setPadding(
-                    PixelTheme.dp(this@MainActivity, 2), PixelTheme.dp(this@MainActivity, 5),
-                    PixelTheme.dp(this@MainActivity, 2), PixelTheme.dp(this@MainActivity, 5),
+                    PixelTheme.dp(this@MainActivity, 1), PixelTheme.dp(this@MainActivity, 3),
+                    PixelTheme.dp(this@MainActivity, 1), PixelTheme.dp(this@MainActivity, 2),
                 )
                 isClickable = true
                 isFocusable = true
@@ -537,20 +537,30 @@ class MainActivity : Activity() {
                 background = hotbarSlotStateList()
                 setOnClickListener { showTab(index) }
             }
+            val iconHolder = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, PixelTheme.dp(this@MainActivity, 22)
+                )
+            }
             val iconView = PixelIconView(this).apply {
                 icon = def.third
                 tint = PixelTheme.TEXT_MUTED
-                layoutParams = LinearLayout.LayoutParams(
-                    PixelTheme.dp(this@MainActivity, 19), PixelTheme.dp(this@MainActivity, 19)
+                layoutParams = FrameLayout.LayoutParams(
+                    PixelTheme.dp(this@MainActivity, 18), PixelTheme.dp(this@MainActivity, 18), Gravity.CENTER
                 )
             }
-            slot.addView(iconView)
+            iconHolder.addView(iconView)
+            slot.addView(iconHolder)
             val shortLabel = HOTBAR_LABELS.getOrElse(index) { def.second }
-            val label = pixelText(this, shortLabel, 10f, PixelTheme.TEXT_MUTED, bold = true).apply {
+            val label = pixelText(this, shortLabel, 9.5f, PixelTheme.TEXT_MUTED, bold = true).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                setPadding(0, 0, 0, 0)
+                setPadding(0, PixelTheme.dp(this@MainActivity, 1), 0, 0)
                 includeFontPadding = false
+                gravity = Gravity.CENTER_HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                )
             }
             slot.addView(label)
             hotbarSlots.add(slot)

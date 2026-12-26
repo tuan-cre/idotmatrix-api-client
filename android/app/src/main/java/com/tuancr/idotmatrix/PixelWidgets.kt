@@ -108,13 +108,13 @@ open class PixelButton(ctx: Context) : Button(ctx) {
         isAllCaps = false
         includeFontPadding = false
         gravity = Gravity.CENTER
-        minHeight = PixelTheme.dp(ctx, 46)
+        minHeight = PixelTheme.dp(ctx, 36)
         minimumWidth = 0
         // Material's default button elevation animator draws shadows under our
         // translucent glass fills, which shows as a pale patch behind the label.
         stateListAnimator = null
-        val p = PixelTheme.dp(ctx, 14)
-        setPadding(p, PixelTheme.dp(ctx, 8), p, PixelTheme.dp(ctx, 8))
+        val p = PixelTheme.dp(ctx, 10)
+        setPadding(p, PixelTheme.dp(ctx, 4), p, PixelTheme.dp(ctx, 4))
         setStyle(PixelTheme.STONE_BTN, snow = false)
     }
 
@@ -125,8 +125,8 @@ open class PixelButton(ctx: Context) : Button(ctx) {
     }
 
     fun setSlim() {
-        minHeight = PixelTheme.dp(context, 38)
-        textSize = PixelTheme.scaledSp(12f)
+        minHeight = PixelTheme.dp(context, 30)
+        textSize = PixelTheme.scaledSp(11f)
     }
 }
 
