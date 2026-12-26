@@ -43,6 +43,8 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -317,8 +319,11 @@ class MainActivity : Activity() {
     private var slotSelected = 0
     // Slot assignments (slot index 0..11) so the slots grid can show each
     // slot's item thumbnail. Values: "c:<fileId>" for cloud items, or a
-    // library file name for library items.
+    // library file name for library items. Persisted in prefs — the panel has
+    // no command to read its slots back, so the app must remember them itself.
     private val slotItems = HashMap<Int, String>()
+    // Resolved slot thumbnails, keyed by entry string (small — at most a dozen).
+    private val slotThumbCache = HashMap<String, Bitmap>()
 
     private val bleListener = object : DisplayClient.Listener {
         override fun onStatus(message: String) {
@@ -404,6 +409,10 @@ class MainActivity : Activity() {
         window.decorView.systemUiVisibility =
             View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         prefs = getSharedPreferences("idotmatrix", MODE_PRIVATE)
+        loadSlotItems()
+        // Populate the library list at startup so slot thumbnails resolve even
+        // when the user opens the Slots screen before ever visiting the Model tab.
+        refreshLibrary()
         val demoExtra = if (intent?.hasExtra("demo") == true) intent?.getBooleanExtra("demo", false) == true else null
         if (demoExtra == true) prefs.edit().putBoolean("demo_mode", true).apply()
         if (demoExtra == false) prefs.edit().putBoolean("demo_mode", false).apply()
@@ -2826,6 +2835,44 @@ class MainActivity : Activity() {
 
     // ---- Device slots ----
 
+    /** Persists the slot→item map so slot thumbnails survive app restarts. */
+    private fun saveSlotItems() {
+        val arr = JSONArray()
+        for ((slot, entry) in slotItems.toSortedMap()) {
+            val obj = JSONObject()
+            obj.put("slot", slot)
+            obj.put("item", entry)
+            arr.put(obj)
+        }
+        prefs.edit().putString("slot_items", arr.toString()).apply()
+    }
+
+    private fun loadSlotItems() {
+        try {
+            val arr = JSONArray(prefs.getString("slot_items", "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                slotItems[obj.getInt("slot")] = obj.getString("item")
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Records what a slot now holds, persists it and refreshes the slots grid. */
+    private fun recordSlotItem(slot: Int, entry: String) {
+        slotItems[slot] = entry
+        saveSlotItems()
+        slotThumbCache.clear()
+        runOnUiThread { (slotsGrid?.adapter as? BaseAdapter)?.notifyDataSetChanged() }
+    }
+
+    private fun clearSlotRecords(slots: List<Int>) {
+        slots.forEach { slotItems.remove(it) }
+        saveSlotItems()
+        slotThumbCache.clear()
+        runOnUiThread { (slotsGrid?.adapter as? BaseAdapter)?.notifyDataSetChanged() }
+    }
+
     private fun buildSlots(): View {
         val (scroll, page) = scrollPage()
         val card = pixelCard(this)
@@ -2852,14 +2899,20 @@ class MainActivity : Activity() {
                 "Clear slot $slotSelected?",
                 "The stored picture/animation in slot $slotSelected is deleted from the panel.",
                 "Clear slot",
-            ) { sendCommandUi(Protocol.deleteMaterialsCommand(listOf(slotSelected)), "Slot $slotSelected cleared.") }
+            ) {
+                clearSlotRecords(listOf(slotSelected))
+                sendCommandUi(Protocol.deleteMaterialsCommand(listOf(slotSelected)), "Slot $slotSelected cleared.")
+            }
         }
         stackedButton(card, this, "Clear ALL slots…", danger = true) {
             showConfirmDialog(
                 "Clear all slots?",
                 "Every stored picture/animation on the panel is deleted. This cannot be undone.",
                 "Clear all",
-            ) { sendCommandUi(Protocol.deleteMaterialsCommand((0..11).toList()), "All slots cleared.") }
+            ) {
+                clearSlotRecords((0..11).toList())
+                sendCommandUi(Protocol.deleteMaterialsCommand((0..11).toList()), "All slots cleared.")
+            }
         }
         return scroll
     }
@@ -3001,8 +3054,11 @@ class MainActivity : Activity() {
         bg {
             try {
                 val name = displayNameFor(uri)
+                // The library file gets a timestamp prefix when saved — remember
+                // that real name so slot thumbnails can find it again.
+                var savedName: String? = null
                 try {
-                    copyUriToLibrary(uri, name)
+                    savedName = copyUriToLibrary(uri, name)?.name
                     refreshLibrary()
                 } catch (_: Exception) {
                 }
@@ -3010,8 +3066,8 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     sourceBitmap?.recycle()
                     sourceBitmap = bitmap
-                    sourceName = name
-                    picInfoText?.text = "Picture: $name (${bitmap.width}x${bitmap.height})"
+                    sourceName = savedName ?: name
+                    picInfoText?.text = "Picture: ${savedName ?: name} (${bitmap.width}x${bitmap.height})"
                     schedulePreviewRefresh()
                     setStatus("Loaded ${bitmap.width}x${bitmap.height}. Preview shows it balanced at panel size.")
                 }
@@ -3056,7 +3112,9 @@ class MainActivity : Activity() {
                     out.toByteArray()
                 } ?: throw IllegalArgumentException("the GIF could not be read")
                 try {
-                    saveToLibrary(bytes, displayNameFor(uri))
+                    // The library file gets a timestamp prefix when saved —
+                    // remember that real name so slot thumbnails can find it.
+                    gifSourceName = saveToLibrary(bytes, displayNameFor(uri)).name
                     refreshLibrary()
                 } catch (_: Exception) {
                 }
@@ -3095,6 +3153,22 @@ class MainActivity : Activity() {
         runOnUiThread {
             gifInfoText?.text = info
             refreshGifPreview()
+            // Pre-process with the current settings in the background, so the
+            // first Send press is served instantly from the conversion cache.
+            try {
+                val sz = currentScreenSize()
+                val mode = fitMode(gifFitPos)
+                val nearest = gifPixelToggle?.checked ?: true
+                val correction = getCorrection()
+                val name = gifSourceName
+                bg {
+                    try {
+                        convertGifCached(bytes, name, sz.width, sz.height, mode, nearest, correction)
+                    } catch (_: Exception) {
+                    }
+                }
+            } catch (_: Exception) {
+            }
         }
         setStatus(info)
     }
@@ -3120,6 +3194,51 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ sends
 
+    /** Disk cache of device-ready GIFs: a GIF sent before with the same source,
+     *  panel size, fit mode, pixel scaling and color balance is re-sent
+     *  instantly instead of re-converting every frame. */
+    private fun convertGifCached(
+        src: ByteArray,
+        name: String?,
+        width: Int,
+        height: Int,
+        mode: ImageConverter.ResizeMode,
+        nearest: Boolean,
+        correction: ColorCorrection,
+    ): GifConverter.Result {
+        val params = listOf(
+            java.util.Arrays.hashCode(src).toLong(), src.size, name ?: "",
+            "${width}x$height", mode.name, nearest.toString(), correction.toString(),
+        ).joinToString("|")
+        val key = java.lang.Integer.toHexString(java.util.Arrays.hashCode(params.toByteArray()))
+        val dir = File(cacheDir, "gif-converted").apply { if (!exists()) mkdirs() }
+        // The frame count rides in the filename so the status message stays accurate.
+        val cached = dir.listFiles()?.firstOrNull { it.name.startsWith("$key-") }
+        if (cached != null) {
+            try {
+                val frames = cached.name.removePrefix("$key-").removeSuffix(".gif").toIntOrNull() ?: 0
+                return GifConverter.Result(cached.readBytes(), frames)
+            } catch (_: Exception) {
+                cached.delete()
+            }
+        }
+        val converted = GifConverter.convert(src, width, height, mode, nearest, correction)
+        try {
+            val out = File(dir, "$key-${converted.frameCount}.gif")
+            if (!out.exists()) out.writeBytes(converted.data)
+            // Keep the cache bounded: drop oldest files past ~48 MB.
+            val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: emptyList()
+            var total = files.sumOf { it.length() }
+            for (f in files) {
+                if (total <= 48L * 1024 * 1024) break
+                total -= f.length()
+                f.delete()
+            }
+        } catch (_: Exception) {
+        }
+        return converted
+    }
+
     private fun sendPicture() {
         val src = sourceBitmap
         if (src == null) {
@@ -3134,7 +3253,7 @@ class MainActivity : Activity() {
         val index = destinationIndex(picDestPos)
         if (index in 0..11) {
             val name = sourceName
-            if (name != null) slotItems[index] = name
+            if (name != null) recordSlotItem(index, name)
         }
         beginProgress("Sending picture")
         bg {
@@ -3184,12 +3303,12 @@ class MainActivity : Activity() {
         val index = destinationIndex(gifDestPos)
         if (index in 0..11) {
             val name = gifSourceName
-            if (name != null) slotItems[index] = name
+            if (name != null) recordSlotItem(index, name)
         }
         beginProgress("Sending GIF")
         bg {
             try {
-                val converted = GifConverter.convert(src, size.width, size.height, mode, nearest, correction)
+                val converted = convertGifCached(src, gifSourceName, size.width, size.height, mode, nearest, correction)
                 val packets = Protocol.createGifPackets(converted.data, ble.blePacketSize, index)
                 runOnUiThread { updateProgress(0, packets.size) }
                 ble.io {
@@ -3384,8 +3503,9 @@ class MainActivity : Activity() {
         bg {
             try {
                 val gifData: ByteArray = when {
-                    srcGif != null -> GifConverter.convert(
-                        srcGif, size.width, size.height, ImageConverter.ResizeMode.FIT, nearest, correction,
+                    srcGif != null -> convertGifCached(
+                        srcGif, gifSourceName, size.width, size.height,
+                        ImageConverter.ResizeMode.FIT, nearest, correction,
                     ).data
                     else -> {
                         val corrected = ImageConverter.correctedBitmap(
@@ -3860,7 +3980,7 @@ class MainActivity : Activity() {
         val size = currentScreenSize()
         val correction = getCorrection()
         val index = destinationIndex(slotPos)
-        if (index in 0..11) slotItems[index] = "c:${item.fileId}"
+        if (index in 0..11) recordSlotItem(index, "c:${item.fileId}")
         beginProgress("Downloading cloud animation #${item.fileId}…")
         bg {
             try {
@@ -3880,8 +4000,9 @@ class MainActivity : Activity() {
                     progressLabelBase = "Sending cloud animation"
                     progressLabelView?.text = "Sending cloud animation…"
                 }
-                val converted = GifConverter.convert(
-                    bytes, size.width, size.height, ImageConverter.ResizeMode.FIT, nearest = true, correction,
+                val converted = convertGifCached(
+                    bytes, "cloud-${item.fileId}", size.width, size.height,
+                    ImageConverter.ResizeMode.FIT, nearest = true, correction,
                 )
                 val packets = Protocol.createGifPackets(converted.data, ble.blePacketSize, index)
                 runOnUiThread { updateProgress(0, packets.size) }
@@ -4651,27 +4772,31 @@ class MainActivity : Activity() {
     /** Resolves the thumbnail for a slot's stored item (if any). */
     private fun slotThumbnail(position: Int): Bitmap? {
         val entry = slotItems[position] ?: return null
-        return try {
+        slotThumbCache[entry]?.let { return it }
+        val bmp = try {
             if (entry.startsWith("c:")) {
                 val id = entry.substring(2).toLong()
                 cloudThumbCache.get(id) ?: loadCloudThumbFromDisk(id)
             } else {
-                val lib = libraryShown.firstOrNull { it.file.name == entry }
-                if (lib == null) return null
-                if (lib.kind == "GIF") {
-                    val bytes = lib.file.readBytes()
+                // Search the FULL library list — the filtered list misses items
+                // whenever a filter chip other than "All" is active.
+                val file = libraryItems.firstOrNull { it.name == entry } ?: return null
+                if (classify(file) == "GIF") {
+                    val bytes = file.readBytes()
                     var frame: Bitmap? = null
-                    GifDecoder.decode(bytes) { bmp, _ ->
-                        if (frame == null) frame = bmp.copy(Bitmap.Config.ARGB_8888, false)
+                    GifDecoder.decode(bytes) { b, _ ->
+                        if (frame == null) frame = b.copy(Bitmap.Config.ARGB_8888, false)
                     }
                     frame
                 } else {
-                    decodeThumbnail(lib.file)
+                    decodeThumbnail(file)
                 }
             }
         } catch (_: Exception) {
             null
         }
+        if (bmp != null) slotThumbCache[entry] = bmp
+        return bmp
     }
 
     private inner class SlotsAdapter : BaseAdapter() {
