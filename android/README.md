@@ -14,16 +14,16 @@ APKs to the workflow run; pushing a `v*` tag creates a GitHub Release with the
 APK attached for sideloading. If the signing secrets described in the workflow
 are not set, the debug-signed (installable) APK is published.
 
-Since v0.5.0 the UI is an original winter-Minecraft design (inspired by
-minellion.io and Minecraft menus; all pixel art is drawn procedurally in code,
-no Mojang assets): Silkscreen pixel font, beveled stone panels with snow caps,
-drifting snow overlay (Settings → Winter Snow: Auto/Always/Off), a hotbar
-bottom bar, Minecraft-tooltip dialogs, a framed LED preview, and always-visible
-status + upload progress with Cancel. The five tabs remain Home / Model /
-Cloud / Rhythm / Settings; editors (Graffiti, Animation, Text, Picture) and
-tools (Clock & Timers, Color & Effects, Alarms, Device Slots) open as
-full-screen sub-screens. Screens are built lazily once and only shown/hidden;
-all decoding/conversion/network work runs off the main thread.
+Since v0.6.0 the UI is a clean light blue/white glass design drawn entirely in
+code (no image assets): a soft sky gradient background, translucent rounded
+glass cards and pills, blue accents and primary buttons, clean line icons,
+a floating glass bottom navigation bar, frosted dialog panels, a rounded dark
+LED preview, and always-visible status + upload progress with Cancel. The five
+tabs remain Home / Model / Cloud / Rhythm / Settings; editors (Graffiti,
+Animation, Text, Picture) and tools (Clock & Timers, Color & Effects, Alarms,
+Device Slots) open as full-screen sub-screens. Screens are built lazily once
+and only shown/hidden; all decoding/conversion/network work runs off the main
+thread.
 
 ## Implemented (stock-app parity skeleton)
 
@@ -135,7 +135,7 @@ and `--index N` on `tap` when several nodes match. Screenshots land in
 - `ImageConverter.kt` — scale/flatten/balance/encode, `TextRenderer.kt` —
   text cell packing, `DrawingView.kt` — the graffiti canvas, `MainActivity.kt` — UI shell + screens
 - `PixelTheme.kt` / `PixelDrawable.kt` / `PixelWidgets.kt` / `PixelIcons.kt` —
-  the winter pixel UI kit (theme, beveled snow-cap drawables, widgets, 16x16 icons),
-  `SnowOverlayView.kt` — drifting snow, `PanelPreviewView.kt` — the framed LED preview
+  the light glass UI kit (theme, rounded glass/sky drawables, widgets, line icons),
+  `PanelPreviewView.kt` — the framed LED preview
 - `GifCodec.kt` — GIF decode/composite, median-cut palette + GIF/LZW encode,
   `CloudGallery.kt` — the vendor gallery client (AES/MD5 signing, rate limited)
