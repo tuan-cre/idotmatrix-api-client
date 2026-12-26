@@ -138,6 +138,7 @@ class MainActivity : Activity() {
     private var sourceName: String? = null
     private var previewBitmap: Bitmap? = null
     private var gifBytes: ByteArray? = null
+    private var gifSourceName: String? = null
     private var gifFrameCount = 0
     private var gifFirstFrame: Bitmap? = null
     private var gifPreviewBitmap: Bitmap? = null
@@ -314,6 +315,10 @@ class MainActivity : Activity() {
     // ---- slots ----
     private var slotsGrid: GridView? = null
     private var slotSelected = 0
+    // Slot assignments (slot index 0..11) so the slots grid can show each
+    // slot's item thumbnail. Values: "c:<fileId>" for cloud items, or a
+    // library file name for library items.
+    private val slotItems = HashMap<Int, String>()
 
     private val bleListener = object : DisplayClient.Listener {
         override fun onStatus(message: String) {
@@ -3034,6 +3039,7 @@ class MainActivity : Activity() {
 
     private fun loadGifUri(uri: Uri) {
         setStatus("Loading GIF…")
+        gifSourceName = displayNameFor(uri)
         bg {
             try {
                 val bytes = contentResolver.openInputStream(uri)?.use { input ->
@@ -3126,6 +3132,10 @@ class MainActivity : Activity() {
         val nearest = picPixelToggle?.checked ?: false
         val asPng = picPngToggle?.checked ?: false
         val index = destinationIndex(picDestPos)
+        if (index in 0..11) {
+            val name = sourceName
+            if (name != null) slotItems[index] = name
+        }
         beginProgress("Sending picture")
         bg {
             try {
@@ -3172,6 +3182,10 @@ class MainActivity : Activity() {
         val mode = fitMode(gifFitPos)
         val nearest = gifPixelToggle?.checked ?: true
         val index = destinationIndex(gifDestPos)
+        if (index in 0..11) {
+            val name = gifSourceName
+            if (name != null) slotItems[index] = name
+        }
         beginProgress("Sending GIF")
         bg {
             try {
@@ -3846,6 +3860,7 @@ class MainActivity : Activity() {
         val size = currentScreenSize()
         val correction = getCorrection()
         val index = destinationIndex(slotPos)
+        if (index in 0..11) slotItems[index] = "c:${item.fileId}"
         beginProgress("Downloading cloud animation #${item.fileId}…")
         bg {
             try {
@@ -4115,6 +4130,7 @@ class MainActivity : Activity() {
 
     private fun useAsGif(file: File) {
         setStatus("Loading ${file.name}…")
+        gifSourceName = file.name
         bg {
             try {
                 require(file.extension.equals("gif", ignoreCase = true)) { "that file is not a GIF" }
@@ -4632,6 +4648,32 @@ class MainActivity : Activity() {
     }
     }
 
+    /** Resolves the thumbnail for a slot's stored item (if any). */
+    private fun slotThumbnail(position: Int): Bitmap? {
+        val entry = slotItems[position] ?: return null
+        return try {
+            if (entry.startsWith("c:")) {
+                val id = entry.substring(2).toLong()
+                cloudThumbCache.get(id) ?: loadCloudThumbFromDisk(id)
+            } else {
+                val lib = libraryShown.firstOrNull { it.file.name == entry }
+                if (lib == null) return null
+                if (lib.kind == "GIF") {
+                    val bytes = lib.file.readBytes()
+                    var frame: Bitmap? = null
+                    GifDecoder.decode(bytes) { bmp, _ ->
+                        if (frame == null) frame = bmp.copy(Bitmap.Config.ARGB_8888, false)
+                    }
+                    frame
+                } else {
+                    decodeThumbnail(lib.file)
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private inner class SlotsAdapter : BaseAdapter() {
         override fun getCount(): Int = 12
         override fun getItem(position: Int): Int = position
@@ -4639,6 +4681,7 @@ class MainActivity : Activity() {
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val selected = position == slotSelected
+            val thumb = slotThumbnail(position)
             return LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
@@ -4652,6 +4695,16 @@ class MainActivity : Activity() {
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 84)
                 )
+                if (thumb != null) {
+                    val thumbView = ImageView(this@MainActivity).apply {
+                        setImageBitmap(thumb)
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        layoutParams = LinearLayout.LayoutParams(
+                            PixelTheme.dp(this@MainActivity, 36), PixelTheme.dp(this@MainActivity, 36)
+                        )
+                    }
+                    addView(thumbView)
+                }
                 addView(pixelText(this@MainActivity, "$position", 22f, if (selected) PixelTheme.GOLD else PixelTheme.TEXT, bold = true).apply {
                     gravity = Gravity.CENTER
                     layoutParams = LinearLayout.LayoutParams(

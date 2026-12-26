@@ -50,7 +50,9 @@ thread.
   remembered in the app's own folder (no storage permission needed) and can
   be reused or deleted there; music files are remembered in its `audio` subfolder
 - Pictures: fit/fill/stretch, pixel-art scaling, raw-RGB or PNG upload,
-  "show now" or store into the 12 device slots; slot clearing
+  "show now" or store into the 12 device slots; slot clearing. Slots that
+  hold a stored item show its thumbnail on the Slots screen (filled in as
+  items are stored into them)
 - GIF animations: decoded and recomposited by the app's own GIF codec,
   scaled and color-balanced **per frame**, re-encoded with one shared color
   table (the device drops frames whose tables differ in size)
