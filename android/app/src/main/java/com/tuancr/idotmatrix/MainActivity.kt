@@ -635,12 +635,18 @@ class MainActivity : Activity() {
         else prefs.getString("last_device_name", null) to prefs.getString("last_device_address", null)
 
     /** Switches between the real BLE display and the simulated demo display. */
-    private fun setDemoMode(enabled: Boolean) {
+    /**
+     * Switches between the real BLE client and the simulated demo display.
+     * [persist] writes the choice as the default for future launches — only the
+     * Setup toggle does that; the Home "try demo" button is session-only so the
+     * demo never silently becomes permanent.
+     */
+    private fun setDemoMode(enabled: Boolean, persist: Boolean = true) {
         if (ble.isDemo == enabled) {
             refreshConnectionUi()
             return
         }
-        prefs.edit().putBoolean("demo_mode", enabled).apply()
+        if (persist) prefs.edit().putBoolean("demo_mode", enabled).apply()
         val previous = ble
         previous.listener = null
         try {
@@ -1271,7 +1277,7 @@ class MainActivity : Activity() {
             homeScanButton?.text = scanLabel
             homeHeroScanButton?.text = scanLabel
             homeHeroScanButton?.visibility = if (connected) View.GONE else View.VISIBLE
-            homeDemoButton?.text = if (demo) "Leave demo mode" else "Try demo display (no hardware)"
+            homeDemoButton?.text = if (demo) "Leave demo mode" else "Try demo display (this session)"
             homeDemoButton?.setStyle(if (demo) PixelTheme.PANEL_DARK else PixelTheme.AQUA_DARK, snow = false)
             settingsDemoToggle?.checked = demo
             val (lastName, lastAddr) = rememberedDevice()
@@ -1509,7 +1515,7 @@ class MainActivity : Activity() {
     }
 
     private fun fitChipsRow(parent: LinearLayout, chips: MutableList<PixelChip>, isGif: Boolean) {
-        val row = horizontalRow(this, 2)
+        val row = horizontalRow(this, 6)
         parent.addView(row)
         val labels = listOf("Fit", "Fill", "Stretch")
         for ((index, label) in labels.withIndex()) {
@@ -1671,10 +1677,14 @@ class MainActivity : Activity() {
             val addr = rememberedDevice().second
             if (addr.isNullOrBlank()) setStatus("No remembered display yet — scan and connect once.") else tryReconnect(addr)
         }
-        homeDemoButton = stackedButton(connCard, this, "Try demo display (no hardware)", fill = PixelTheme.PANEL_DARK, snow = false) {
-            setDemoMode(!ble.isDemo)
+        homeDemoButton = stackedButton(connCard, this, "Try demo display (this session)", fill = PixelTheme.PANEL_DARK, snow = false) {
+            setDemoMode(!ble.isDemo, persist = false)
         }
-        val well = recessedWell(this)
+        val well = recessedWell(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) }
+        }
         connCard.addView(well)
         homeEmptyText = pixelText(this, "No displays yet — tap Scan.", 13f, PixelTheme.TEXT_DIM).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -2399,7 +2409,7 @@ class MainActivity : Activity() {
         }
         card.addView(drawingHost)
 
-        val paletteRow = horizontalRow(this, 2)
+        val paletteRow = horizontalRow(this, 6)
         card.addView(paletteRow)
         val palette = listOf(
             intArrayOf(255, 255, 255) to "White",
@@ -2666,7 +2676,6 @@ class MainActivity : Activity() {
 
     private fun buildAlarms(): View {
         val (root, page, _) = editorScreen("Set alarm") { sendAlarm() }
-        page.addView(sectionHeader(this, "Alarm"))
         val card = pixelCard(this)
         page.addView(card)
         alarmSourceLabel = pixelLabel(this, alarmSourceText())
@@ -2722,7 +2731,6 @@ class MainActivity : Activity() {
 
     private fun buildSlots(): View {
         val (scroll, page) = scrollPage()
-        page.addView(sectionHeader(this, "Device slots"))
         val card = pixelCard(this)
         page.addView(card)
         card.addView(pixelLabel(this, "The 12 places in the panel's memory. Stored pictures cycle on the panel itself, 5 seconds each. Tap a slot to select it."))
@@ -3343,9 +3351,32 @@ class MainActivity : Activity() {
         return cropped
     }
 
+    /** Disk cache for cloud preview thumbnails — survives restarts, so repeat
+     *  visits of a category show previews instantly instead of re-downloading
+     *  every animation (the vendor API is rate-limited to ~1 request/second). */
+    private fun cloudThumbFile(fileId: Long): File {
+        val dir = File(cacheDir, "cloud-thumbs")
+        if (!dir.exists()) dir.mkdirs()
+        return File(dir, "$fileId.png")
+    }
+
+    private fun loadCloudThumbFromDisk(fileId: Long): Bitmap? {
+        val file = cloudThumbFile(fileId)
+        if (!file.exists()) return null
+        return try {
+            val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return null
+            cloudThumbCache.put(fileId, bmp)
+            bmp
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun loadCloudThumbnails(items: List<CloudGallery.Item>) {
         val generation = ++cloudThumbGeneration
-        val pending = items.filter { cloudThumbCache.get(it.fileId) == null }
+        val pending = items.filter {
+            cloudThumbCache.get(it.fileId) == null && !cloudThumbFile(it.fileId).exists()
+        }
         if (pending.isEmpty()) return
         cloudPreviewExecutor.execute {
             for (item in pending) {
@@ -3356,6 +3387,12 @@ class MainActivity : Activity() {
                     if (cached == null) cloudRawCache.put(item.fileId, bytes)
                     val preview = decodeCloudPreview(bytes) ?: continue
                     cloudThumbCache.put(item.fileId, preview)
+                    try {
+                        java.io.FileOutputStream(cloudThumbFile(item.fileId)).use { out ->
+                            preview.compress(Bitmap.CompressFormat.PNG, 100, out)
+                        }
+                    } catch (_: Exception) {
+                    }
                     if (generation == cloudThumbGeneration) {
                         runOnUiThread { cloudAdapter?.notifyDataSetChanged() }
                     }
@@ -3669,10 +3706,19 @@ class MainActivity : Activity() {
             while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 144) sample *= 2
             val options = BitmapFactory.Options().apply { inSampleSize = sample }
             val decoded = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
-            if (decoded.width <= 144 && decoded.height <= 144) {
+            // Aspect-preserving downscale (a forced 144x144 stretches every
+            // non-square picture, which showed as distorted grid thumbs).
+            val side = maxOf(decoded.width, decoded.height)
+            if (side <= 144) {
                 decoded
             } else {
-                val scaled = Bitmap.createScaledBitmap(decoded, 144, 144, false)
+                val scale = 144f / side
+                val scaled = Bitmap.createScaledBitmap(
+                    decoded,
+                    (decoded.width * scale).toInt().coerceAtLeast(1),
+                    (decoded.height * scale).toInt().coerceAtLeast(1),
+                    true,
+                )
                 if (scaled !== decoded) decoded.recycle()
                 scaled
             }
@@ -3971,7 +4017,7 @@ class MainActivity : Activity() {
                 )
             }
             tile.addView(placeholder)
-            val thumb = cloudThumbCache.get(item.fileId)
+            val thumb = cloudThumbCache.get(item.fileId) ?: loadCloudThumbFromDisk(item.fileId)
             if (thumb != null) {
                 placeholder.visibility = View.GONE
                 val image = ImageView(this@MainActivity).apply {
@@ -4035,14 +4081,23 @@ class MainActivity : Activity() {
                     background = PixelBevelDrawable(PixelTheme.SLOT, recessed = true)
                     val p = PixelTheme.dp(this@MainActivity, 6)
                     setPadding(p, p, p, p)
-                    layoutParams = ViewGroup.LayoutParams(
+                    layoutParams = AbsListView.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                     )
                 }
+                // Square preview area (column width minus the card padding) so a
+                // center-cropped thumbnail fills the frame edge to edge.
+                val padPx = PixelTheme.dp(this@MainActivity, 12)
+                val colUsable = if (parent.width > 0) {
+                    (parent.width - PixelTheme.dp(this@MainActivity, 16)) / 3 - padPx
+                } else {
+                    PixelTheme.dp(this@MainActivity, 84)
+                }
                 val thumbBox = FrameLayout(this@MainActivity).apply {
                     background = PixelBevelDrawable(Color.BLACK)
+                    clipToOutline = true
                     layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 84)
+                        ViewGroup.LayoutParams.MATCH_PARENT, colUsable
                     )
                 }
                 val fallbackIcon = PixelIconView(this@MainActivity).apply {
@@ -4053,7 +4108,7 @@ class MainActivity : Activity() {
                 fallbackIcon.tag = "fallback-icon"
                 thumbBox.addView(fallbackIcon)
                 val imageView = ImageView(this@MainActivity).apply {
-                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    scaleType = ImageView.ScaleType.CENTER_CROP
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
                     )

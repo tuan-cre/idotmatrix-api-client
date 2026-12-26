@@ -55,8 +55,9 @@ thread.
   ring duration and buzzer; disabling an alarm
 - Cloud gallery: the vendor's animation list (signed/encrypted API, rate
   limited), shown as a grid of live GIF preview thumbnails as soon as the page
-  loads (cached, color-balanced on send), downloaded, balanced per frame, and
-  sent like any GIF
+  loads (downloaded in the background, cached in memory **and on disk** so
+  repeat visits are instant, color-balanced on send), downloaded, balanced per
+  frame, and sent like any GIF
 - Drawing (graffiti): pixel canvas, eraser, grouped per-color sends
 
 ## Extra beyond the stock app
@@ -76,9 +77,11 @@ thread.
 The app can use a built-in simulated panel instead of Bluetooth hardware — useful on an
 emulator, a spare phone, or for UI work without a panel nearby.
 
-- Enable it with **"Try demo display (no hardware)"** on Home, or the **"Demo display
+- Enable it with **"Try demo display (this session)"** on Home (only for the current
+  session — it never persists), or persistently with the **"Demo display
   (no hardware)"** switch under Settings → Connection. The header pill shows `DEMO` and
-  the device is named **iDotMatrix Demo (32x32)**.
+  the device is named **iDotMatrix Demo (32x32)**. A fresh install starts disconnected
+  and never auto-connects the demo until you switch it on.
 - It simulates a 32x32 panel: scans find it after a moment, connecting answers the info
   request with firmware `1.00-demo`, commands are acknowledged, and uploads show chunk
   progress and respect the Cancel button. No Bluetooth permission is needed.
@@ -91,8 +94,8 @@ emulator, a spare phone, or for UI work without a panel nearby.
   ```
 
   `--ez demo false` leaves demo mode again (also works when the app is already running).
-  The choice is remembered in the app preferences; leaving demo mode clears the demo
-  device from the reconnect slot.
+  The launch-extra choice is remembered in the app preferences; the Home button is
+  session-only; leaving demo mode clears the demo device from the reconnect slot.
 
 ### Headless emulator live-test helper
 
