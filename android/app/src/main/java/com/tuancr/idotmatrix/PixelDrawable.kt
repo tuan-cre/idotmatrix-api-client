@@ -31,6 +31,8 @@ class PixelBevelDrawable(
     private val selected: Boolean = false,
     private val disabled: Boolean = false,
     private val tooltip: Boolean = false,
+    /** Buttons draw a light-blue hairline so they stand off the glass cards. */
+    private val button: Boolean = false,
 ) : Drawable() {
 
     private val paint = Paint().apply { isAntiAlias = true }
@@ -77,6 +79,8 @@ class PixelBevelDrawable(
             selected && light -> Color.argb(55, 45, 109, 211)
             selected -> Color.argb(200, 255, 255, 255)
             recessed -> Color.argb(48, 85, 125, 185)
+            button && light -> Color.argb(125, 96, 140, 208)
+            button -> Color.argb(90, 255, 255, 255)
             light -> Color.argb(130, 255, 255, 255)
             else -> Color.argb(70, 255, 255, 255)
         }
@@ -120,13 +124,14 @@ fun pixelBevelStateList(
     snow: Boolean = false,
     snowSeed: Int = 1,
     recessed: Boolean = false,
+    button: Boolean = false,
 ): StateListDrawable {
     val list = StateListDrawable()
-    list.addState(intArrayOf(android.R.attr.state_pressed), PixelBevelDrawable(fill, snow, snowSeed, recessed, pressed = true))
-    list.addState(intArrayOf(android.R.attr.state_selected), PixelBevelDrawable(fill, snow, snowSeed, recessed, selected = true))
-    list.addState(intArrayOf(-android.R.attr.state_enabled), PixelBevelDrawable(fill, snow, snowSeed, recessed, disabled = true))
-    list.addState(intArrayOf(android.R.attr.state_focused), PixelBevelDrawable(fill, snow, snowSeed, recessed, selected = true))
-    list.addState(intArrayOf(), PixelBevelDrawable(fill, snow, snowSeed, recessed))
+    list.addState(intArrayOf(android.R.attr.state_pressed), PixelBevelDrawable(fill, snow, snowSeed, recessed, pressed = true, button = button))
+    list.addState(intArrayOf(android.R.attr.state_selected), PixelBevelDrawable(fill, snow, snowSeed, recessed, selected = true, button = button))
+    list.addState(intArrayOf(-android.R.attr.state_enabled), PixelBevelDrawable(fill, snow, snowSeed, recessed, disabled = true, button = button))
+    list.addState(intArrayOf(android.R.attr.state_focused), PixelBevelDrawable(fill, snow, snowSeed, recessed, selected = true, button = button))
+    list.addState(intArrayOf(), PixelBevelDrawable(fill, snow, snowSeed, recessed, button = button))
     return list
 }
 

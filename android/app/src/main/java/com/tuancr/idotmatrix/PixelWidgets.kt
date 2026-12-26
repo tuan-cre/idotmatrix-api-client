@@ -123,7 +123,7 @@ open class PixelButton(ctx: Context) : Button(ctx) {
 
     fun setStyle(fill: Int, snow: Boolean = false) {
         fillColor = fill
-        background = pixelBevelStateList(fill, snow = snow, snowSeed = nextSnowSeed())
+        background = pixelBevelStateList(fill, snow = snow, snowSeed = nextSnowSeed(), button = true)
         setTextColor(if (isEnabled) PixelTheme.textOnFill(fill) else PixelTheme.TEXT_DIM)
     }
 

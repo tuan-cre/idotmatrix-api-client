@@ -44,10 +44,11 @@ thread.
   tap a track to play, the next one follows automatically) and a live loop
   that measures the phone microphone every ~60 ms and
   forwards the loudness (1-7) to the panel; pressing Play starts the loop
-- My material library: pictures/GIFs picked from the file picker, downloaded
-  from the cloud, and drawings saved from the editor are remembered in the
-  app's own folder (no storage permission needed) and can be reused or
-  deleted there; music files are remembered in its `audio` subfolder
+- My material library: pictures/GIFs picked from the file picker (**multiple
+  at once** — every selection lands in the library, the first loads into the
+  editor), downloaded from the cloud, and drawings saved from the editor are
+  remembered in the app's own folder (no storage permission needed) and can
+  be reused or deleted there; music files are remembered in its `audio` subfolder
 - Pictures: fit/fill/stretch, pixel-art scaling, raw-RGB or PNG upload,
   "show now" or store into the 12 device slots; slot clearing
 - GIF animations: decoded and recomposited by the app's own GIF codec,
@@ -59,7 +60,9 @@ thread.
   limited), shown as a grid of live GIF preview thumbnails as soon as the page
   loads. Opening the Cloud tab **prefetches every category and page in the
   background** (lists + thumbnails + raw files cached on disk), so switching
-  categories is instant and sending works offline; color-balanced on send
+  categories is instant and sending works offline; color-balanced on send.
+  Tapping an item opens a viewer with the **animation playing**, prev/next
+  through the page, Send (show now / store in a slot) and Save to My Material
 - Drawing (graffiti): pixel canvas, eraser, grouped per-color sends — **live
   draw** sends each finished stroke to the panel in real time (like the stock
   app), and the canvas stores raw colors so the color balancing re-tints it

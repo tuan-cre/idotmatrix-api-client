@@ -204,6 +204,13 @@ class MainActivity : Activity() {
     private var cloudThumbGeneration = 0
     private val cloudListCache = java.util.concurrent.ConcurrentHashMap<String, CloudGallery.Page>()
     private var cloudPrefetchStarted = false
+    private var cloudViewerIndex = -1
+    private var cloudViewerImage: ImageView? = null
+    private var cloudViewerPlayRunnable: Runnable? = null
+    private val cloudViewerFrameCache = object : LruCache<Long, MutableList<Pair<Bitmap, Int>>>(8 * 1024) {
+        override fun sizeOf(key: Long, value: MutableList<Pair<Bitmap, Int>>): Int =
+            (value.sumOf { it.first.byteCount } / 1024).coerceAtLeast(1)
+    }
     private val cloudPrefetchExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "cloud-prefetch") }
     private val cloudThumbCache = object : LruCache<Long, Bitmap>(48 * 1024) {
         override fun sizeOf(key: Long, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
@@ -1127,6 +1134,7 @@ class MainActivity : Activity() {
     }
 
     private fun dismissOverlay() {
+        stopCloudViewerAnimation()
         overlayRoot.removeAllViews()
     }
 
@@ -2616,10 +2624,10 @@ class MainActivity : Activity() {
             )
         }
         val countdownRow = horizontalRow(this, 2).also { countdownCard.addView(it) }
-        stackedButton(countdownRow, this, "Pause", fill = PixelTheme.AMBER, weight = 1f) {
+        stackedButton(countdownRow, this, "Pause", fill = PixelTheme.BTN_SECONDARY, weight = 1f) {
             sendCommandUi(Protocol.countdownCommand(2, lastCountdownMinutes, lastCountdownSeconds), "Countdown paused.")
         }
-        stackedButton(countdownRow, this, "Resume", fill = PixelTheme.GREEN_DARK, weight = 1f) {
+        stackedButton(countdownRow, this, "Resume", fill = PixelTheme.BTN_SECONDARY, weight = 1f) {
             sendCommandUi(Protocol.countdownCommand(3, lastCountdownMinutes, lastCountdownSeconds), "Countdown resumed.")
         }
         stackedButton(countdownRow, this, "Stop", danger = true, weight = 1f) {
@@ -2634,12 +2642,7 @@ class MainActivity : Activity() {
         for (pair in chronoModes.chunked(2)) {
             val row = horizontalRow(this, 2).also { chronoCard.addView(it) }
             for ((mode, name) in pair) {
-                val fill = when (name) {
-                    "Start", "Resume" -> PixelTheme.GREEN_DARK
-                    "Pause" -> PixelTheme.AMBER
-                    else -> PixelTheme.RED_DARK_FILL
-                }
-                stackedButton(row, this, name, fill = fill, weight = 1f) {
+                stackedButton(row, this, name, fill = PixelTheme.BTN_SECONDARY, weight = 1f) {
                     sendCommandUi(Protocol.chronographCommand(mode), "Chronograph: ${name.lowercase(Locale.ROOT)}.")
                 }
             }
@@ -2862,16 +2865,18 @@ class MainActivity : Activity() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             type = "image/*"
             addCategory(Intent.CATEGORY_OPENABLE)
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }
-        startActivityForResult(Intent.createChooser(intent, "Choose a picture"), REQUEST_IMAGE)
+        startActivityForResult(Intent.createChooser(intent, "Choose pictures"), REQUEST_IMAGE)
     }
 
     private fun launchGifPicker() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             type = "image/gif"
             addCategory(Intent.CATEGORY_OPENABLE)
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }
-        startActivityForResult(Intent.createChooser(intent, "Choose a GIF"), REQUEST_GIF)
+        startActivityForResult(Intent.createChooser(intent, "Choose GIFs"), REQUEST_GIF)
     }
 
     private fun launchAudioPicker() {
@@ -2943,12 +2948,45 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
-        val uri: Uri = data?.data ?: return
-        when (requestCode) {
-            REQUEST_AUDIO -> loadAudio(uri)
-            REQUEST_GIF -> loadGifUri(uri)
-            REQUEST_IMAGE -> loadPictureUri(uri)
+        if (requestCode == REQUEST_AUDIO) {
+            data?.data?.let { loadAudio(it) }
+            return
         }
+        if (requestCode != REQUEST_IMAGE && requestCode != REQUEST_GIF) return
+
+        // The picker allows multiple selections; every extra goes to My Material
+        // and the first one also loads into the editor.
+        val uris = mutableListOf<Uri>()
+        val clip = data?.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri)
+        } else {
+            data?.data?.let { uris.add(it) }
+        }
+        if (uris.isEmpty()) return
+        if (uris.size > 1) {
+            val extras = uris.drop(1)
+            setStatus("Adding ${uris.size} items…")
+            bg {
+                var added = 0
+                for (uri in extras) {
+                    try {
+                        copyUriToLibrary(uri, displayNameFor(uri))
+                        added++
+                    } catch (_: Exception) {
+                    }
+                }
+                val ok = added
+                runOnUiThread {
+                    refreshLibrary()
+                    // delayed so the editor's own "Loaded…" status is not the last word
+                    mainHandler.postDelayed({
+                        setStatus("Added ${ok + 1} items to My Material — the first one is loaded below.")
+                    }, 600)
+                }
+            }
+        }
+        if (requestCode == REQUEST_GIF) loadGifUri(uris[0]) else loadPictureUri(uris[0])
     }
 
     // ------------------------------------------------------------------ picture / GIF loading
@@ -3599,6 +3637,136 @@ class MainActivity : Activity() {
                     }
                 } catch (_: Exception) {
                 }
+            }
+        }
+    }
+
+    /** Item popup: animated preview, prev/next through the page, send, save. */
+    private fun showCloudItemViewer(startIndex: Int) {
+        if (cloudItems.isEmpty()) return
+        val index = startIndex.coerceIn(0, cloudItems.lastIndex)
+        cloudViewerIndex = index
+        val item = cloudItems[index]
+        val panel = dialogPanel(
+            "Animation #${item.fileId}",
+            "${item.width}x${item.height} · ${cloudItems.size} in this page · tap outside to close",
+        )
+        val previewBox = FrameLayout(this).apply {
+            background = PixelBevelDrawable(Color.rgb(22, 37, 62))
+            clipToOutline = true
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 240)
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) }
+        }
+        val image = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        cloudViewerImage = image
+        previewBox.addView(image)
+        panel.addView(previewBox)
+
+        val navRow = horizontalRow(this, 6)
+        panel.addView(navRow)
+        stackedButton(navRow, this, "‹ Prev", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
+            showCloudItemViewer((cloudViewerIndex - 1 + cloudItems.size) % cloudItems.size)
+        }
+        stackedButton(navRow, this, "Next ›", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
+            showCloudItemViewer((cloudViewerIndex + 1) % cloudItems.size)
+        }
+        val actionRow = horizontalRow(this, 6)
+        panel.addView(actionRow)
+        stackedButton(actionRow, this, "Send…", fill = PixelTheme.GREEN_DARK, weight = 1f) {
+            val current = cloudItems.getOrNull(cloudViewerIndex) ?: return@stackedButton
+            showCloudItemActions(current)
+        }
+        stackedButton(actionRow, this, "Save to My Material", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
+            saveCloudItemToLibrary(item)
+        }
+
+        showOverlay(panel)
+        startCloudViewerAnimation(item)
+    }
+
+    private fun stopCloudViewerAnimation() {
+        cloudViewerPlayRunnable?.let { mainHandler.removeCallbacks(it) }
+        cloudViewerPlayRunnable = null
+    }
+
+    private fun startCloudViewerAnimation(item: CloudGallery.Item) {
+        stopCloudViewerAnimation()
+        val image = cloudViewerImage ?: return
+        val cachedFrames = cloudViewerFrameCache.get(item.fileId)
+        if (cachedFrames != null) {
+            playCloudFrames(image, cachedFrames, 0)
+            return
+        }
+        image.setImageBitmap(null)
+        val wantedId = item.fileId
+        bg {
+            try {
+                val bytes = cloudRawCache.get(wantedId) ?: cloudRawBytes(item) ?: CloudGallery.download(item)
+                cloudRawCache.put(wantedId, bytes)
+                if (bytes.size >= 6 && bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte()) {
+                    val frames = mutableListOf<Pair<Bitmap, Int>>()
+                    GifDecoder.decode(bytes) { bmp, delayMs ->
+                        frames.add(bmp.copy(Bitmap.Config.ARGB_8888, false) to delayMs)
+                    }
+                    if (frames.isNotEmpty()) {
+                        cloudViewerFrameCache.put(wantedId, frames)
+                        runOnUiThread {
+                            val current = cloudItems.getOrNull(cloudViewerIndex)
+                            if (current?.fileId == wantedId && cloudViewerImage === image) {
+                                playCloudFrames(image, frames, 0)
+                            }
+                        }
+                        return@bg
+                    }
+                }
+                val still = try {
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                } catch (_: Exception) {
+                    null
+                }
+                if (still != null) {
+                    runOnUiThread {
+                        val current = cloudItems.getOrNull(cloudViewerIndex)
+                        if (current?.fileId == wantedId && cloudViewerImage === image) {
+                            image.setImageBitmap(still)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun playCloudFrames(image: ImageView, frames: List<Pair<Bitmap, Int>>, startAt: Int) {
+        if (frames.isEmpty()) return
+        stopCloudViewerAnimation()
+        val index = startAt % frames.size
+        image.setImageBitmap(frames[index].first)
+        val delayMs = frames[index].second.coerceIn(20, 1000).toLong()
+        val next = Runnable { playCloudFrames(image, frames, index + 1) }
+        cloudViewerPlayRunnable = next
+        mainHandler.postDelayed(next, delayMs)
+    }
+
+    private fun saveCloudItemToLibrary(item: CloudGallery.Item) {
+        setStatus("Saving animation #${item.fileId}…")
+        bg {
+            try {
+                val bytes = cloudRawCache.get(item.fileId) ?: cloudRawBytes(item) ?: CloudGallery.download(item)
+                cloudRawCache.put(item.fileId, bytes)
+                val file = saveToLibrary(bytes, "cloud-${item.fileId}.${item.format.ifEmpty { "gif" }}")
+                runOnUiThread {
+                    refreshLibrary()
+                    setStatus("Saved ${file.name} to My Material.")
+                }
+            } catch (e: Exception) {
+                runOnUiThread { setStatus("Save failed: ${e.message}") }
             }
         }
     }
@@ -4396,7 +4564,7 @@ class MainActivity : Activity() {
                 tile.clipToOutline = true
             }
             tile.contentDescription = "Animation ${item.fileId}, ${item.width}x${item.height}"
-            tile.setOnClickListener { showCloudItemActions(item) }
+            tile.setOnClickListener { showCloudItemViewer(position) }
             return tile
         }
     }
