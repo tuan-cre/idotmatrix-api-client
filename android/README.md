@@ -51,16 +51,24 @@ thread.
   be reused or deleted there; music files are remembered in its `audio` subfolder
 - Pictures: fit/fill/stretch, pixel-art scaling, raw-RGB or PNG upload,
   "show now" or store into the 12 device slots; slot clearing. Slots that
-  hold a stored item show its thumbnail on the Slots screen — the app
-  remembers what it stored in each slot (the panel cannot be asked), so
-  items stored **before** version 0.7.6 or by the official app show a
-  number only until re-stored once from this app
+  hold a stored item show it full-bleed on the Slots screen (number as a
+  corner badge) — the app remembers what it stored in each slot (the panel
+  cannot be asked), so items stored **before** version 0.7.6 or by the
+  official app show a number only until re-stored once from this app
 - GIF animations: decoded and recomposited by the app's own GIF codec,
   scaled and color-balanced **per frame**, re-encoded with one shared color
   table (the device drops frames whose tables differ in size). The
-  device-ready result is cached on disk and pre-processed in the
-  background when a GIF is loaded, so sending is instant after the first
-  time (per source, panel size, fit mode, pixel scaling and color balance)
+  device-ready result is pre-processed **in the background the moment a
+  picture or GIF is added to My Material** (and again on load/balance
+  changes), and cached on disk, so sending is instant (per source, panel
+  size, fit mode, pixel scaling and color balance)
+- Color balancing: sliders re-render the open previews live; on release
+  the last content sent to the panel (picture, GIF, cloud animation, text
+  or drawing) is re-sent automatically with the new balance, after a
+  background pre-conversion so the re-send itself is instant
+- Power: the Home power toggle remembers the last state it set (panels
+  boot showing content, so it starts "on"); the panel cannot report its
+  actual state
 - Alarms: picture/GIF behind the 24-byte alarm header, weekday repeats,
   ring duration and buzzer; disabling an alarm
 - Cloud gallery: the vendor's animation list (signed/encrypted API, rate

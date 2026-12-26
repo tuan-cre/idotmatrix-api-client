@@ -410,6 +410,9 @@ class MainActivity : Activity() {
             View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         prefs = getSharedPreferences("idotmatrix", MODE_PRIVATE)
         loadSlotItems()
+        // The panel cannot be queried for its power state; default to on (the
+        // panels boot showing content) and remember what the app last set.
+        powerOn = prefs.getBoolean("power_on", true)
         // Populate the library list at startup so slot thumbnails resolve even
         // when the user opens the Slots screen before ever visiting the Model tab.
         refreshLibrary()
@@ -1436,6 +1439,46 @@ class MainActivity : Activity() {
         mainHandler.postDelayed(autoResendRunnable, 450)
     }
 
+    /** Fired when a color-balance slider is released: converts the loaded
+     *  picture/GIF with the new balance in the background, so the auto re-send
+     *  450 ms later finds it in the cache (or shares the conversion via the
+     *  in-flight key if it is still running). */
+    private fun prewarmForBalanceChange() {
+        try {
+            val sz = currentScreenSize()
+            val correction = getCorrection()
+            val gif = gifBytes
+            if (gif != null) {
+                val mode = fitMode(gifFitPos)
+                val nearest = gifPixelToggle?.checked ?: true
+                val name = gifSourceName
+                bg {
+                    try {
+                        convertGifCached(gif, name, sz.width, sz.height, mode, nearest, correction)
+                    } catch (_: Exception) {
+                    }
+                }
+                return
+            }
+            val name = sourceName
+            if (name != null && name.indexOf('/') < 0) {
+                val mode = fitMode(picFitPos)
+                val nearest = picPixelToggle?.checked ?: false
+                val asPng = picPngToggle?.checked ?: false
+                val file = File(libraryDir(), name)
+                if (file.isFile) {
+                    bg {
+                        try {
+                            convertPictureCached(file, sz.width, sz.height, mode, nearest, correction, asPng)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun schedulePreviewRefresh() {
         mainHandler.removeCallbacks(previewRefreshRunnable)
         mainHandler.postDelayed(previewRefreshRunnable, 80)
@@ -1687,6 +1730,7 @@ class MainActivity : Activity() {
         info.addView(homeDeviceSub)
         val powerRow = PixelToggleRow(this, "Power", powerOn) { on ->
             powerOn = on
+            prefs.edit().putBoolean("power_on", on).apply()
             sendCommandUi(Protocol.screenOnOffCommand(on), if (on) "Screen on." else "Screen off.")
         }
         info.addView(powerRow)
@@ -2280,7 +2324,10 @@ class MainActivity : Activity() {
                     refreshGifPreview()
                     applyDrawingBalance()
                 },
-                onStop = { scheduleAutoResend() },
+                onStop = {
+                    prewarmForBalanceChange()
+                    scheduleAutoResend()
+                },
             )
             ccRows[key] = row
             colorCard.addView(row)
@@ -2886,7 +2933,7 @@ class MainActivity : Activity() {
             selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
             adapter = SlotsAdapter()
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 360)
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 412)
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) }
             setOnItemClickListener { _, _, position, _ ->
                 slotSelected = position
@@ -3029,8 +3076,9 @@ class MainActivity : Activity() {
                 var added = 0
                 for (uri in extras) {
                     try {
-                        copyUriToLibrary(uri, displayNameFor(uri))
+                        val saved = copyUriToLibrary(uri, displayNameFor(uri))
                         added++
+                        saved?.let { preprocessLibraryFile(it) }
                     } catch (_: Exception) {
                     }
                 }
@@ -3058,8 +3106,10 @@ class MainActivity : Activity() {
                 // that real name so slot thumbnails can find it again.
                 var savedName: String? = null
                 try {
-                    savedName = copyUriToLibrary(uri, name)?.name
+                    val saved = copyUriToLibrary(uri, name)
+                    savedName = saved?.name
                     refreshLibrary()
+                    saved?.let { preprocessLibraryFile(it) }
                 } catch (_: Exception) {
                 }
                 val bitmap = decodeSampledFromUri(uri)
@@ -3194,6 +3244,10 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ sends
 
+    /** One conversion per cache key at a time: a background pre-warm and a send
+     *  racing for the same key share the work instead of doubling it. */
+    private val gifConvertInFlight = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CountDownLatch>()
+
     /** Disk cache of device-ready GIFs: a GIF sent before with the same source,
      *  panel size, fit mode, pixel scaling and color balance is re-sent
      *  instantly instead of re-converting every frame. */
@@ -3213,30 +3267,120 @@ class MainActivity : Activity() {
         val key = java.lang.Integer.toHexString(java.util.Arrays.hashCode(params.toByteArray()))
         val dir = File(cacheDir, "gif-converted").apply { if (!exists()) mkdirs() }
         // The frame count rides in the filename so the status message stays accurate.
-        val cached = dir.listFiles()?.firstOrNull { it.name.startsWith("$key-") }
-        if (cached != null) {
-            try {
+        fun readCached(): GifConverter.Result? {
+            val cached = dir.listFiles()?.firstOrNull { it.name.startsWith("$key-") } ?: return null
+            return try {
                 val frames = cached.name.removePrefix("$key-").removeSuffix(".gif").toIntOrNull() ?: 0
-                return GifConverter.Result(cached.readBytes(), frames)
+                GifConverter.Result(cached.readBytes(), frames)
+            } catch (_: Exception) {
+                cached.delete()
+                null
+            }
+        }
+        fun writeCached(converted: GifConverter.Result) {
+            try {
+                val out = File(dir, "$key-${converted.frameCount}.gif")
+                if (!out.exists()) out.writeBytes(converted.data)
+                // Keep the cache bounded: drop oldest files past ~48 MB.
+                val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: emptyList()
+                var total = files.sumOf { it.length() }
+                for (f in files) {
+                    if (total <= 48L * 1024 * 1024) break
+                    total -= f.length()
+                    f.delete()
+                }
+            } catch (_: Exception) {
+            }
+        }
+        readCached()?.let { return it }
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val owner = gifConvertInFlight.putIfAbsent(key, latch)
+        if (owner != null) {
+            // Someone is already converting this exact key (a pre-warm) — wait
+            // for their result instead of burning the CPU a second time.
+            owner.await(30, java.util.concurrent.TimeUnit.SECONDS)
+            readCached()?.let { return it }
+        }
+        val converted = GifConverter.convert(src, width, height, mode, nearest, correction)
+        writeCached(converted)
+        if (owner == null) {
+            gifConvertInFlight.remove(key, latch)
+            latch.countDown()
+        }
+        return converted
+    }
+
+    /** Same disk-cache idea for pictures: converted upload bytes keyed by the
+     *  source file and settings, so repeat sends skip decode + convert. */
+    private fun convertPictureCached(
+        file: File,
+        width: Int,
+        height: Int,
+        mode: ImageConverter.ResizeMode,
+        nearest: Boolean,
+        correction: ColorCorrection,
+        asPng: Boolean,
+    ): ByteArray {
+        val params = listOf(
+            file.name, file.length(), file.lastModified(),
+            "${width}x$height", mode.name, nearest.toString(), correction.toString(), asPng.toString(),
+        ).joinToString("|")
+        val key = java.lang.Integer.toHexString(java.util.Arrays.hashCode(params.toByteArray()))
+        val dir = File(cacheDir, "pic-converted").apply { if (!exists()) mkdirs() }
+        val cached = File(dir, "$key.bin")
+        if (cached.exists()) {
+            try {
+                return cached.readBytes()
             } catch (_: Exception) {
                 cached.delete()
             }
         }
-        val converted = GifConverter.convert(src, width, height, mode, nearest, correction)
+        val bitmap = decodeSampledFromFile(file)
         try {
-            val out = File(dir, "$key-${converted.frameCount}.gif")
-            if (!out.exists()) out.writeBytes(converted.data)
-            // Keep the cache bounded: drop oldest files past ~48 MB.
-            val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: emptyList()
-            var total = files.sumOf { it.length() }
-            for (f in files) {
-                if (total <= 48L * 1024 * 1024) break
-                total -= f.length()
-                f.delete()
+            val data = ImageConverter.convert(bitmap, width, height, mode, nearest, correction, asPng)
+            try {
+                if (!cached.exists()) cached.writeBytes(data)
+                // Bounded like the GIF cache.
+                val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: emptyList()
+                var total = files.sumOf { it.length() }
+                for (f in files) {
+                    if (total <= 24L * 1024 * 1024) break
+                    total -= f.length()
+                    f.delete()
+                }
+            } catch (_: Exception) {
+            }
+            return data
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    /** Pre-processes a freshly added library item in the background with the
+     *  current editor settings, so its first Send (or the auto re-send after a
+     *  color-balance change) is served from the conversion cache. */
+    private fun preprocessLibraryFile(file: File) {
+        try {
+            val sz = currentScreenSize()
+            val correction = getCorrection()
+            val gifMode = fitMode(gifFitPos)
+            val gifNearest = gifPixelToggle?.checked ?: true
+            val picMode = fitMode(picFitPos)
+            val picNearest = picPixelToggle?.checked ?: false
+            val asPng = picPngToggle?.checked ?: false
+            bg {
+                try {
+                    if (file.parentFile?.name == "audio") return@bg
+                    if (file.extension.equals("gif", ignoreCase = true)) {
+                        convertGifCached(file.readBytes(), file.name, sz.width, sz.height, gifMode, gifNearest, correction)
+                    } else {
+                        convertPictureCached(file, sz.width, sz.height, picMode, picNearest, correction, asPng)
+                    }
+                } catch (_: Exception) {
+                }
             }
         } catch (_: Exception) {
         }
-        return converted
     }
 
     private fun sendPicture() {
@@ -3258,7 +3402,15 @@ class MainActivity : Activity() {
         beginProgress("Sending picture")
         bg {
             try {
-                val data = ImageConverter.convert(src, size.width, size.height, mode, nearest, correction, asPng)
+                // Prefer the converted-bytes cache (keyed by the saved library
+                // file) so repeat sends skip decode + convert; fall back to the
+                // in-memory bitmap when the source never came from the library.
+                val libraryFile = sourceName?.takeIf { it.indexOf('/') < 0 }?.let { File(libraryDir(), it) }
+                val data = if (libraryFile != null && libraryFile.isFile) {
+                    convertPictureCached(libraryFile, size.width, size.height, mode, nearest, correction, asPng)
+                } else {
+                    ImageConverter.convert(src, size.width, size.height, mode, nearest, correction, asPng)
+                }
                 val packets = Protocol.createStaticImagePackets(data, ble.blePacketSize, index)
                 runOnUiThread { updateProgress(0, packets.size) }
                 ble.io {
@@ -3372,6 +3524,7 @@ class MainActivity : Activity() {
                         val ok = ble.sendBytesBlocking(packet)
                         endProgress()
                         setStatus(if (ok) "Text sent." else "Text could not be sent.")
+                        if (ok) resendLast = { sendText() }
                     } catch (e: Exception) {
                         endProgress()
                         setStatus("Text failed: ${e.message}")
@@ -3471,8 +3624,9 @@ class MainActivity : Activity() {
             try {
                 val out = ByteArrayOutputStream()
                 bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
-                saveToLibrary(out.toByteArray(), "drawing.png")
+                val saved = saveToLibrary(out.toByteArray(), "drawing.png")
                 refreshLibrary()
+                preprocessLibraryFile(saved)
                 setStatus("Drawing saved to My Material (Model tab).")
             } catch (e: Exception) {
                 setStatus("Could not save the drawing: ${e.message}")
@@ -3793,65 +3947,26 @@ class MainActivity : Activity() {
         val index = startIndex.coerceIn(0, cloudItems.lastIndex)
         cloudViewerIndex = index
         val item = cloudItems[index]
-        // Use cached GIF frames from the viewer frame cache if available — no re-fetch needed.
-        val cachedFrames = cloudViewerFrameCache.get(item.fileId)
-        if (cachedFrames != null) {
-            // Already have animation frames — just play them
-            val panel = dialogPanel(
-                "Animation #${item.fileId}",
-                "${item.width}x${item.height} · ${cloudItems.size} in this page · tap outside to close",
-            )
-            val previewBox = FrameLayout(this).apply {
-                background = PixelBevelDrawable(Color.rgb(22, 37, 62))
-                clipToOutline = true
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 240)
-                ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) }
-            }
-            val image = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            }
-            cloudViewerImage = image
-            previewBox.addView(image)
-            panel.addView(previewBox)
-
-            val navRow = horizontalRow(this, 6)
-            panel.addView(navRow)
-            stackedButton(navRow, this, "‹ Prev", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
-                showCloudItemViewer((cloudViewerIndex - 1 + cloudItems.size) % cloudItems.size)
-            }
-            stackedButton(navRow, this, "Next ›", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
-                showCloudItemViewer((cloudViewerIndex + 1) % cloudItems.size)
-            }
-            val actionRow = horizontalRow(this, 6)
-            panel.addView(actionRow)
-            stackedButton(actionRow, this, "Send…", fill = PixelTheme.GREEN_DARK, weight = 1f) {
-                val current = cloudItems.getOrNull(cloudViewerIndex) ?: return@stackedButton
-                showCloudItemActions(current)
-            }
-            stackedButton(actionRow, this, "Save to My Material", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
-                saveCloudItemToLibrary(item)
-            }
-
-            showOverlay(panel)
-            playCloudFrames(image, cachedFrames, 0)
-            return
-        }
-
-        // Fall through: need to load the GIF frames (first time or cache miss)
         val panel = dialogPanel(
             "Animation #${item.fileId}",
             "${item.width}x${item.height} · ${cloudItems.size} in this page · tap outside to close",
         )
-        val previewBox = FrameLayout(this).apply {
+
+        // Square preview stage sized to the dialog's inner width, with the
+        // prev/next arrows floating on its sides (freeing the bottom row for
+        // the two action buttons).
+        val side = (resources.displayMetrics.widthPixels
+            - 2 * PixelTheme.dp(this, 18)
+            - 2 * PixelTheme.dp(this, 14))
+            .coerceAtMost(PixelTheme.dp(this, 320))
+            .coerceAtLeast(PixelTheme.dp(this, 160))
+        val stage = FrameLayout(this).apply {
             background = PixelBevelDrawable(Color.rgb(22, 37, 62))
             clipToOutline = true
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 240)
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) }
+            layoutParams = LinearLayout.LayoutParams(side, side).apply {
+                topMargin = PixelTheme.dp(this@MainActivity, 8)
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
         }
         val image = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -3860,17 +3975,36 @@ class MainActivity : Activity() {
             )
         }
         cloudViewerImage = image
-        previewBox.addView(image)
-        panel.addView(previewBox)
+        stage.addView(image)
 
-        val navRow = horizontalRow(this, 6)
-        panel.addView(navRow)
-        stackedButton(navRow, this, "‹ Prev", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
+        fun stageArrow(icon: String, desc: String, gravity: Int, onClick: () -> Unit) {
+            val size = PixelTheme.dp(this@MainActivity, 44)
+            val btn = FrameLayout(this).apply {
+                background = pixelBevelStateList(Color.argb(185, 16, 26, 44))
+                contentDescription = desc
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { onClick() }
+                layoutParams = FrameLayout.LayoutParams(size, size, gravity)
+            }
+            btn.addView(PixelIconView(this).apply {
+                this.icon = icon
+                tint = Color.WHITE
+                layoutParams = FrameLayout.LayoutParams(
+                    PixelTheme.dp(this@MainActivity, 22), PixelTheme.dp(this@MainActivity, 22),
+                    Gravity.CENTER
+                )
+            })
+            stage.addView(btn)
+        }
+        stageArrow("chevron_left", "Previous animation", Gravity.START or Gravity.CENTER_VERTICAL) {
             showCloudItemViewer((cloudViewerIndex - 1 + cloudItems.size) % cloudItems.size)
         }
-        stackedButton(navRow, this, "Next ›", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
+        stageArrow("chevron_right", "Next animation", Gravity.END or Gravity.CENTER_VERTICAL) {
             showCloudItemViewer((cloudViewerIndex + 1) % cloudItems.size)
         }
+        panel.addView(stage)
+
         val actionRow = horizontalRow(this, 6)
         panel.addView(actionRow)
         stackedButton(actionRow, this, "Send…", fill = PixelTheme.GREEN_DARK, weight = 1f) {
@@ -3882,7 +4016,12 @@ class MainActivity : Activity() {
         }
 
         showOverlay(panel)
-        startCloudViewerAnimation(item)
+        val cachedFrames = cloudViewerFrameCache.get(item.fileId)
+        if (cachedFrames != null) {
+            playCloudFrames(image, cachedFrames, 0)
+        } else {
+            startCloudViewerAnimation(item)
+        }
     }
 
     private fun stopCloudViewerAnimation() {
@@ -3959,6 +4098,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     refreshLibrary()
                     setStatus("Saved ${file.name} to My Material.")
+                    preprocessLibraryFile(file)
                 }
             } catch (e: Exception) {
                 runOnUiThread { setStatus("Save failed: ${e.message}") }
@@ -4022,6 +4162,7 @@ class MainActivity : Activity() {
                                 else -> "Cloud animation upload failed — the display did not confirm it."
                             }
                         )
+                        if (ok) resendLast = { downloadCloudAndSend(item, slotPos) }
                     } catch (e: Exception) {
                         endProgress()
                         setStatus("Cloud send failed: ${e.message}")
@@ -4234,6 +4375,7 @@ class MainActivity : Activity() {
         bg {
             try {
                 val bmp = decodeSampledFromFile(file)
+                preprocessLibraryFile(file)
                 runOnUiThread {
                     sourceBitmap?.recycle()
                     sourceBitmap = bmp
@@ -4807,9 +4949,7 @@ class MainActivity : Activity() {
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val selected = position == slotSelected
             val thumb = slotThumbnail(position)
-            return LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
+            return FrameLayout(this@MainActivity).apply {
                 background = PixelBevelDrawable(
                     if (selected) PixelTheme.PANEL else PixelTheme.SLOT,
                     recessed = !selected,
@@ -4817,31 +4957,69 @@ class MainActivity : Activity() {
                     snow = selected,
                     snowSeed = 40 + position,
                 )
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 84)
+                clipToOutline = true
+                layoutParams = AbsListView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 96)
                 )
                 if (thumb != null) {
-                    val thumbView = ImageView(this@MainActivity).apply {
+                    // Model-tab-style recessed black frame holding the whole
+                    // item (fitted, not cropped), with the slot number as a
+                    // white badge with a black shadow over its corner.
+                    val frame = FrameLayout(this@MainActivity).apply {
+                        background = PixelBevelDrawable(Color.BLACK)
+                        clipToOutline = true
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                        ).apply {
+                            val m = PixelTheme.dp(this@MainActivity, 4)
+                            setMargins(m, m, m, m)
+                        }
+                    }
+                    frame.addView(ImageView(this@MainActivity).apply {
                         setImageBitmap(thumb)
                         scaleType = ImageView.ScaleType.FIT_CENTER
-                        layoutParams = LinearLayout.LayoutParams(
-                            PixelTheme.dp(this@MainActivity, 36), PixelTheme.dp(this@MainActivity, 36)
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
                         )
-                    }
-                    addView(thumbView)
+                    })
+                    addView(frame)
+                    addView(pixelText(this@MainActivity, "$position", 16f, Color.WHITE, bold = true).apply {
+                        setShadowLayer(4f, 1f, 1f, Color.BLACK)
+                        background = GradientDrawable().apply {
+                            cornerRadius = PixelTheme.dp(this@MainActivity, 5).toFloat()
+                            setColor(Color.argb(140, 10, 16, 28))
+                        }
+                        val p = PixelTheme.dp(this@MainActivity, 6)
+                        setPadding(p, PixelTheme.dp(this@MainActivity, 1), p, PixelTheme.dp(this@MainActivity, 1))
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                            Gravity.TOP or Gravity.START
+                        ).apply {
+                            val m = PixelTheme.dp(this@MainActivity, 5)
+                            setMargins(m, m, m, m)
+                        }
+                    })
+                } else {
+                    addView(LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        addView(pixelText(this@MainActivity, "$position", 22f, if (selected) PixelTheme.GOLD else PixelTheme.TEXT, bold = true).apply {
+                            gravity = Gravity.CENTER
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                            )
+                        })
+                        addView(pixelText(this@MainActivity, "SLOT", 10f, PixelTheme.TEXT_MUTED, bold = true).apply {
+                            gravity = Gravity.CENTER
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                            )
+                        })
+                    })
                 }
-                addView(pixelText(this@MainActivity, "$position", 22f, if (selected) PixelTheme.GOLD else PixelTheme.TEXT, bold = true).apply {
-                    gravity = Gravity.CENTER
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                    )
-                })
-                addView(pixelText(this@MainActivity, "SLOT", 10f, PixelTheme.TEXT_MUTED, bold = true).apply {
-                    gravity = Gravity.CENTER
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                    )
-                })
             }
         }
     }
