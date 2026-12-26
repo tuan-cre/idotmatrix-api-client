@@ -79,7 +79,7 @@ private class LibraryHolder(
  */
 class MainActivity : Activity() {
 
-    private lateinit var ble: BleClient
+    private lateinit var ble: DisplayClient
     private lateinit var prefs: SharedPreferences
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -112,6 +112,8 @@ class MainActivity : Activity() {
     private var connectedName: String? = null
     private var pendingScan = false
     private var pendingMicStart = false
+    private var homeDemoButton: PixelButton? = null
+    private var settingsDemoToggle: PixelToggleRow? = null
 
     // ---- diagnostics ----
     private val logEntries = mutableListOf<String>()
@@ -140,7 +142,7 @@ class MainActivity : Activity() {
     private var homePanelSelector: PixelSelectorField? = null
     private var homeDeviceList: ListView? = null
     private var homeEmptyText: TextView? = null
-    private var deviceObjects: List<BluetoothDevice> = emptyList()
+    private var deviceObjects: List<DisplayDevice> = emptyList()
     private var deviceAdapter: DeviceAdapter? = null
     private var lastConnectAddress: String? = null
     private var lastConnectMs = 0L
@@ -270,7 +272,7 @@ class MainActivity : Activity() {
     private var slotsGrid: GridView? = null
     private var slotSelected = 0
 
-    private val bleListener = object : BleClient.Listener {
+    private val bleListener = object : DisplayClient.Listener {
         override fun onStatus(message: String) {
             when {
                 message.startsWith("Scanning") -> {
@@ -288,7 +290,7 @@ class MainActivity : Activity() {
             setStatus(message)
         }
 
-        override fun onDevicesFound(devices: List<BluetoothDevice>) {
+        override fun onDevicesFound(devices: List<DisplayDevice>) {
             deviceObjects = devices
             deviceAdapter?.notifyDataSetChanged()
             homeEmptyText?.visibility = if (devices.isEmpty()) View.VISIBLE else View.GONE
@@ -297,15 +299,17 @@ class MainActivity : Activity() {
             }
         }
 
-        override fun onConnected(device: BluetoothDevice) {
+        override fun onConnected(device: DisplayDevice) {
             val name = ble.deviceNameOf(device)
             connectedName = name
-            prefs.edit()
-                .putString("last_device_address", device.address)
-                .putString("last_device_name", name)
-                .apply()
+            if (!ble.isDemo) {
+                prefs.edit()
+                    .putString("last_device_address", device.address)
+                    .putString("last_device_name", name)
+                    .apply()
+            }
             refreshConnectionUi()
-            setStatus("Connected to $name. Reading device info…")
+            setStatus("Connected to $name${if (ble.isDemo) " (demo)" else ""}. Reading device info…")
             ble.io {
                 val info = ble.requestDeviceInfo()
                 runOnUiThread {
@@ -348,7 +352,12 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("idotmatrix", MODE_PRIVATE)
-        ble = BleClient(this)
+        val demoExtra = if (intent?.hasExtra("demo") == true) intent?.getBooleanExtra("demo", false) == true else null
+        if (demoExtra == true) prefs.edit().putBoolean("demo_mode", true).apply()
+        if (demoExtra == false) prefs.edit().putBoolean("demo_mode", false).apply()
+        val startInDemo = demoExtra ?: prefs.getBoolean("demo_mode", false)
+        if (!startInDemo) clearRememberedDemo()
+        ble = createDisplayClient(startInDemo)
         ble.listener = bleListener
 
         val shell = LinearLayout(this).apply {
@@ -529,12 +538,88 @@ class MainActivity : Activity() {
         showTab(startTab)
         refreshConnectionUi()
 
-        // auto-reconnect to the last display, if enabled and permission already granted
-        if (prefs.getBoolean("auto_reconnect", false)) {
+        // Demo mode connects itself; a real display auto-reconnects only if enabled.
+        if (ble.isDemo) {
+            mainHandler.postDelayed({
+                if (ble.isDemo && !ble.isConnected && !scanning) {
+                    lastConnectAddress = null
+                    connectDevice(DemoDisplay.DEVICE)
+                }
+            }, 350)
+        } else if (prefs.getBoolean("auto_reconnect", false)) {
             val addr = prefs.getString("last_device_address", null)
             if (!addr.isNullOrBlank()) {
                 mainHandler.postDelayed({ tryReconnect(addr) }, 700)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.hasExtra("demo")) {
+            setDemoMode(intent.getBooleanExtra("demo", false))
+        }
+    }
+
+    private fun createDisplayClient(demo: Boolean): DisplayClient =
+        if (demo) DemoDisplay() else BleClient(this)
+
+    /** Older builds saved the demo device as the remembered display; drop that placeholder. */
+    private fun clearRememberedDemo() {
+        if (prefs.getString("last_device_address", null) == DemoDisplay.ADDRESS) {
+            prefs.edit().remove("last_device_address").remove("last_device_name").apply()
+        }
+    }
+
+    /** Name and address shown as "remembered display" (the demo device while in demo mode). */
+    private fun rememberedDevice(): Pair<String?, String?> =
+        if (ble.isDemo) DemoDisplay.NAME to DemoDisplay.ADDRESS
+        else prefs.getString("last_device_name", null) to prefs.getString("last_device_address", null)
+
+    /** Switches between the real BLE display and the simulated demo display. */
+    private fun setDemoMode(enabled: Boolean) {
+        if (ble.isDemo == enabled) {
+            refreshConnectionUi()
+            return
+        }
+        prefs.edit().putBoolean("demo_mode", enabled).apply()
+        val previous = ble
+        previous.listener = null
+        try {
+            previous.cancelUpload()
+            previous.stopScan()
+            previous.disconnect()
+            previous.shutdown()
+        } catch (_: Exception) {
+        }
+        scanning = false
+        connectedName = null
+        deviceObjects = emptyList()
+        deviceAdapter?.notifyDataSetChanged()
+        homeEmptyText?.visibility = View.VISIBLE
+        lastConnectAddress = null
+        lastConnectMs = 0L
+        if (!enabled) clearRememberedDemo()
+        ble = createDisplayClient(enabled)
+        ble.listener = bleListener
+        settingsDemoToggle?.checked = enabled
+        homeDeviceSub?.text = if (enabled) {
+            "Demo display — no Bluetooth hardware needed."
+        } else {
+            "Not connected — scan and tap your display."
+        }
+        refreshConnectionUi()
+        if (enabled) {
+            setStatus("Demo display mode on — no Bluetooth display needed.")
+            mainHandler.postDelayed({
+                if (ble.isDemo && !ble.isConnected) {
+                    lastConnectAddress = null
+                    connectDevice(DemoDisplay.DEVICE)
+                }
+            }, 150)
+        } else {
+            setStatus("Demo display mode off — scan for a real display.")
         }
     }
 
@@ -600,6 +685,7 @@ class MainActivity : Activity() {
         screensBuilt.values.forEach { it.visibility = if (it === view) View.VISIBLE else View.GONE }
         headerTitleView?.text = screenTitle(id)
         backButtonView?.visibility = if (screenStack.size > 1) View.VISIBLE else View.GONE
+        hotbar.visibility = if (screenStack.size > 1) View.GONE else View.VISIBLE
         updateHotbar()
         onScreenShown(id)
     }
@@ -884,7 +970,9 @@ class MainActivity : Activity() {
     private fun refreshConnectionUi(connecting: Boolean = false) {
         runOnUiThread {
             val connected = ble.isConnected
+            val demo = ble.isDemo
             val dotColor = when {
+                connected && demo -> PixelTheme.AQUA
                 connected -> PixelTheme.GREEN_XP
                 scanning -> PixelTheme.GOLD
                 connecting -> PixelTheme.AQUA
@@ -895,13 +983,17 @@ class MainActivity : Activity() {
                 setColor(dotColor)
             }
             pillTextView?.text = when {
+                connected && demo -> "DEMO"
                 connected -> "CONNECTED"
+                scanning && demo -> "DEMO SCAN"
                 scanning -> "SCANNING"
+                connecting && demo -> "DEMO…"
                 connecting -> "CONNECTING"
                 else -> "OFFLINE"
             }
             pillTextView?.setTextColor(
                 when {
+                    connected && demo -> PixelTheme.AQUA
                     connected -> PixelTheme.GREEN_XP
                     scanning -> PixelTheme.GOLD
                     connecting -> PixelTheme.AQUA
@@ -910,8 +1002,10 @@ class MainActivity : Activity() {
             )
             listOfNotNull(homePreview, rhythmPreview, picPreview, gifPreview).forEach { it.setConnected(connected) }
             homeScanButton?.text = if (scanning) "Stop scan" else "Scan for displays"
-            val lastName = prefs.getString("last_device_name", null)
-            val lastAddr = prefs.getString("last_device_address", null)
+            homeDemoButton?.text = if (demo) "Leave demo mode" else "Try demo display (no hardware)"
+            homeDemoButton?.setStyle(if (demo) PixelTheme.PANEL_DARK else PixelTheme.AQUA_DARK, snow = false)
+            settingsDemoToggle?.checked = demo
+            val (lastName, lastAddr) = rememberedDevice()
             homeReconnectButton?.visibility =
                 if (!connected && !lastAddr.isNullOrBlank()) View.VISIBLE else View.GONE
             homeReconnectButton?.text = "Reconnect ${lastName ?: lastAddr ?: ""}"
@@ -930,7 +1024,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun connectDevice(device: BluetoothDevice) {
+    private fun connectDevice(device: DisplayDevice) {
         val now = System.currentTimeMillis()
         if (device.address == lastConnectAddress && now - lastConnectMs < 3000) return
         lastConnectAddress = device.address
@@ -941,6 +1035,12 @@ class MainActivity : Activity() {
     }
 
     private fun tryReconnect(address: String) {
+        if (ble.isDemo) {
+            setStatus("Reconnecting to ${ble.deviceNameOf(DemoDisplay.DEVICE)}…")
+            refreshConnectionUi(connecting = true)
+            ble.connect(DemoDisplay.DEVICE)
+            return
+        }
         if (!ble.isBluetoothAvailable) {
             setStatus("Bluetooth LE is not available on this device.")
             return
@@ -950,16 +1050,8 @@ class MainActivity : Activity() {
             return
         }
         if (!ensureBlePermissions()) return
-        val manager = getSystemService(BLUETOOTH_SERVICE) as? BluetoothManager
-        val device = try {
-            manager?.adapter?.getRemoteDevice(address)
-        } catch (_: Exception) {
-            null
-        }
-        if (device == null) {
-            setStatus("The remembered display is no longer reachable — scan again.")
-            return
-        }
+        val name = prefs.getString("last_device_name", null)
+        val device = DisplayDevice(address, name)
         setStatus("Reconnecting to ${ble.deviceNameOf(device)}…")
         refreshConnectionUi(connecting = true)
         ble.connect(device)
@@ -1252,6 +1344,10 @@ class MainActivity : Activity() {
                 setStatus("Scan stopped.")
             } else {
                 when {
+                    ble.isDemo -> {
+                        pendingScan = false
+                        ble.startScan()
+                    }
                     !ble.isBluetoothAvailable -> setStatus("Bluetooth LE is not available on this device.")
                     !ble.isBluetoothEnabled -> setStatus("Bluetooth is off — turn it on, then scan again.")
                     else -> {
@@ -1267,8 +1363,11 @@ class MainActivity : Activity() {
             }
         }
         homeReconnectButton = stackedButton(connCard, this, "Reconnect", fill = PixelTheme.PANEL_DARK, snow = false) {
-            val addr = prefs.getString("last_device_address", null)
+            val addr = rememberedDevice().second
             if (addr.isNullOrBlank()) setStatus("No remembered display yet — scan and connect once.") else tryReconnect(addr)
+        }
+        homeDemoButton = stackedButton(connCard, this, "Try demo display (no hardware)", fill = PixelTheme.PANEL_DARK, snow = false) {
+            setDemoMode(!ble.isDemo)
         }
         connCard.addView(pixelLabel(this, "Tap a display below to connect:"))
         val well = recessedWell(this)
@@ -1819,7 +1918,7 @@ class MainActivity : Activity() {
         }
         connCard.addView(settingsRememberedText)
         stackedButton(connCard, this, "Reconnect remembered display", fill = PixelTheme.GREEN_DARK) {
-            val addr = prefs.getString("last_device_address", null)
+            val addr = rememberedDevice().second
             if (addr.isNullOrBlank()) setStatus("No remembered display yet — scan and connect once.") else tryReconnect(addr)
         }
         val autoToggle = PixelToggleRow(this, "Auto-reconnect on launch", prefs.getBoolean("auto_reconnect", false)) { on ->
@@ -1827,6 +1926,11 @@ class MainActivity : Activity() {
             setStatus(if (on) "Auto-reconnect on." else "Auto-reconnect off.")
         }
         connCard.addView(autoToggle)
+        settingsDemoToggle = PixelToggleRow(this, "Demo display (no hardware)", ble.isDemo) { on ->
+            setDemoMode(on)
+        }
+        connCard.addView(settingsDemoToggle)
+        connCard.addView(pixelLabel(this, "Simulates a 32x32 panel so every screen and send flow can be tested without a physical display."))
         refreshConnectionUi()
 
         // diagnostics card
@@ -3429,7 +3533,7 @@ class MainActivity : Activity() {
 
     private inner class DeviceAdapter : BaseAdapter() {
         override fun getCount(): Int = deviceObjects.size
-        override fun getItem(position: Int): BluetoothDevice = deviceObjects[position]
+        override fun getItem(position: Int): DisplayDevice = deviceObjects[position]
         override fun getItemId(position: Int): Long = deviceObjects[position].address.hashCode().toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {

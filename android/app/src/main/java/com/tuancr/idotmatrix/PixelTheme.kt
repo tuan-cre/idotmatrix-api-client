@@ -33,6 +33,7 @@ object PixelTheme {
     val GREEN_XP = Color.rgb(128, 255, 32)    // XP-bar fill
     val GREEN_DARK = Color.rgb(62, 102, 34)
     val AQUA = Color.rgb(85, 255, 255)
+    val AQUA_DARK = Color.rgb(30, 96, 108)
     val GOLD = Color.rgb(255, 255, 85)
     val AMBER = Color.rgb(230, 184, 76)
     val RED = Color.rgb(224, 85, 85)

@@ -39,17 +39,12 @@ import java.util.concurrent.TimeUnit
  * them from [io] (or any background thread), never from the main thread. Listener callbacks
  * are always delivered on the main thread.
  */
-class BleClient(private val context: Context) {
+class BleClient(private val context: Context) : DisplayClient {
 
-    interface Listener {
-        fun onStatus(message: String)
-        fun onDevicesFound(devices: List<BluetoothDevice>)
-        fun onConnected(device: BluetoothDevice)
-        fun onDisconnected(reason: String)
-    }
+    override val isDemo: Boolean get() = false
 
     @Volatile
-    var listener: Listener? = null
+    override var listener: DisplayClient.Listener? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -60,8 +55,8 @@ class BleClient(private val context: Context) {
         context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
     private val adapter: BluetoothAdapter? = bluetoothManager?.adapter
 
-    val isBluetoothAvailable: Boolean get() = adapter != null
-    val isBluetoothEnabled: Boolean get() = adapter?.isEnabled == true
+    override val isBluetoothAvailable: Boolean get() = adapter != null
+    override val isBluetoothEnabled: Boolean get() = adapter?.isEnabled == true
 
     @Volatile
     private var gatt: BluetoothGatt? = null
@@ -88,7 +83,7 @@ class BleClient(private val context: Context) {
 
     private val connectTimeoutRunnable = Runnable {
         if (!servicesReady && gatt != null && pendingDevice != null) {
-            val name = deviceNameOf(pendingDevice)
+            val name = bluetoothDeviceName(pendingDevice)
             closeGatt()
             pendingDevice = null
             postStatus(
@@ -108,7 +103,7 @@ class BleClient(private val context: Context) {
     var negotiatedMtu: Int = 0
         private set
 
-    val blePacketSize: Int
+    override val blePacketSize: Int
         get() = if (negotiatedMtu > 0) minOf(Protocol.BLE_PACKET_SIZE, negotiatedMtu - 3).coerceAtLeast(20)
         else Protocol.BLE_PACKET_SIZE
 
@@ -117,19 +112,19 @@ class BleClient(private val context: Context) {
         private set
 
     @Volatile
-    var deviceInfo: Protocol.DeviceInfo? = null
+    override var deviceInfo: Protocol.DeviceInfo? = null
         private set
 
-    val discoveredScreenSize: Protocol.ScreenSize?
+    override val discoveredScreenSize: Protocol.ScreenSize?
         get() = deviceInfo?.screenSize
 
     /** Notifications from fa03, consumed by whoever is waiting for an ack. */
     private val notifications = LinkedBlockingQueue<ByteArray>()
 
-    private val foundDevices = linkedMapOf<String, BluetoothDevice>()
+    private val foundDevices = linkedMapOf<String, DisplayDevice>()
 
     /** Runs [task] on the BLE IO thread. */
-    fun io(task: () -> Unit) {
+    override fun io(task: () -> Unit) {
         ioExecutor.execute {
             try {
                 task()
@@ -139,7 +134,7 @@ class BleClient(private val context: Context) {
         }
     }
 
-    fun shutdown() {
+    override fun shutdown() {
         userDisconnecting = true
         pendingDevice = null
         closeGatt()
@@ -183,10 +178,10 @@ class BleClient(private val context: Context) {
             // anything advertising the iDotMatrix service.
             val nameMatches = name?.startsWith(DEVICE_NAME_PREFIX) == true
             if (!nameMatches && !advertisesService) return
-            val snapshot: List<BluetoothDevice>
+            val snapshot: List<DisplayDevice>
             synchronized(foundDevices) {
                 if (foundDevices.containsKey(device.address)) return
-                foundDevices[device.address] = device
+                foundDevices[device.address] = DisplayDevice(device.address, name, device)
                 snapshot = foundDevices.values.toList()
             }
             mainHandler.post { listener?.onDevicesFound(snapshot) }
@@ -260,7 +255,7 @@ class BleClient(private val context: Context) {
         }
     }
 
-    fun startScan(): Boolean {
+    override fun startScan(): Boolean {
         if (!hasScanPermission()) {
             postStatus("Bluetooth scan permission is missing — allow it in the dialog, then tap Scan again.")
             return false
@@ -278,7 +273,7 @@ class BleClient(private val context: Context) {
         return true
     }
 
-    fun stopScan() {
+    override fun stopScan() {
         mainHandler.removeCallbacks(scanStartRunnable)
         mainHandler.removeCallbacks(scanTimeoutRunnable)
         if (isScanning) {
@@ -365,7 +360,9 @@ class BleClient(private val context: Context) {
             connectedDevice = g.device
             servicesReady = true
             mainHandler.removeCallbacks(connectTimeoutRunnable)
-            mainHandler.post { listener?.onConnected(g.device) }
+            val raw = g.device
+            val display = DisplayDevice(raw.address, bluetoothDeviceName(raw), raw)
+            mainHandler.post { listener?.onConnected(display) }
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
@@ -442,7 +439,7 @@ class BleClient(private val context: Context) {
         negotiatedMtu = 0
         discoverRetries = 0
         connectAttempts++
-        postStatus("Connecting to ${deviceNameOf(device)}…")
+        postStatus("Connecting to ${bluetoothDeviceName(device)}…")
         try {
             // Plain (auto) transport: TRANSPORT_LE makes some stacks fail the
             // connection with status 133, and the panel is BLE-only anyway.
@@ -460,26 +457,43 @@ class BleClient(private val context: Context) {
         }
     }
 
-    fun connect(device: BluetoothDevice) {
+    override fun connect(device: DisplayDevice) {
         stopScan()
         if (adapter == null) {
             postStatus("Bluetooth is not available on this device")
             return
         }
+        val raw = device.bluetoothDevice ?: try {
+            adapter.getRemoteDevice(device.address)
+        } catch (_: Exception) {
+            null
+        }
+        if (raw == null) {
+            postStatus("The remembered display is no longer reachable — scan again.")
+            mainHandler.post { listener?.onDisconnected("Display not reachable") }
+            return
+        }
         userDisconnecting = false
         connectAttempts = 0
-        pendingDevice = device
-        connectAttempt(device)
+        pendingDevice = raw
+        connectAttempt(raw)
     }
 
-    fun disconnect() {
+    override fun disconnect() {
         userDisconnecting = true
         pendingDevice = null
         stopScan()
         closeGatt()
     }
 
-    fun deviceNameOf(device: BluetoothDevice?): String {
+    override fun deviceNameOf(device: DisplayDevice?): String {
+        if (device == null) return "(none)"
+        val raw = device.bluetoothDevice
+        if (raw != null) return bluetoothDeviceName(raw)
+        return device.name ?: device.address
+    }
+
+    private fun bluetoothDeviceName(device: BluetoothDevice?): String {
         if (device == null) return "(none)"
         val name = try {
             device.name
@@ -489,7 +503,7 @@ class BleClient(private val context: Context) {
         return name ?: device.address
     }
 
-    val isConnected: Boolean get() = gatt != null && writeCharacteristic != null
+    override val isConnected: Boolean get() = gatt != null && writeCharacteristic != null
 
     // --- blocking send primitives (background thread only) ---
 
@@ -539,10 +553,10 @@ class BleClient(private val context: Context) {
      * <status>` answer: returns true when accepted, false when rejected or no answer arrived
      * within [timeoutMs] (the Python library only logs a missing acknowledgement).
      */
-    fun sendCommand(
+    override fun sendCommand(
         data: ByteArray,
-        waitForAck: Boolean = Protocol.isAcknowledgedCommand(data),
-        timeoutMs: Long = 3000,
+        waitForAck: Boolean,
+        timeoutMs: Long,
     ): Boolean {
         check(isConnected) { "Not connected" }
         if (!writePacket(data)) {
@@ -577,7 +591,7 @@ class BleClient(private val context: Context) {
      * MTU-sized writes. The device reassembles the byte stream; the ATT MTU is not part of
      * the protocol (see `docs/DEVICE-PROTOCOL.md`).
      */
-    fun sendBytesBlocking(data: ByteArray): Boolean {
+    override fun sendBytesBlocking(data: ByteArray): Boolean {
         for (chunk in Protocol.splitIntoChunks(data, blePacketSize)) {
             if (!writePacket(chunk)) return false
             Thread.sleep(20)
@@ -589,7 +603,7 @@ class BleClient(private val context: Context) {
      * Asks the device about itself by sending the set-time command (the only way it reveals
      * its firmware/screen type) and parsing the reply. Also sets the device clock.
      */
-    fun requestDeviceInfo(timeoutMs: Long = 5000): Protocol.DeviceInfo? {
+    override fun requestDeviceInfo(timeoutMs: Long): Protocol.DeviceInfo? {
         check(isConnected) { "Not connected" }
         val command = Protocol.setTimeCommand()
         if (!writePacket(command)) return null
@@ -609,16 +623,16 @@ class BleClient(private val context: Context) {
      */
     /** Set from any thread (the Cancel button) to stop [sendUploadPackets] between packets. */
     @Volatile
-    var uploadCancelled: Boolean = false
+    override var uploadCancelled: Boolean = false
         private set
 
-    fun cancelUpload() {
+    override fun cancelUpload() {
         uploadCancelled = true
     }
 
-    fun sendUploadPackets(
+    override fun sendUploadPackets(
         chunks: List<List<ByteArray>>,
-        onProgress: ((done: Int, total: Int) -> Unit)? = null,
+        onProgress: ((done: Int, total: Int) -> Unit)?,
     ): Boolean {
         check(isConnected) { "Not connected" }
         uploadCancelled = false

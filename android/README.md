@@ -63,6 +63,60 @@ all decoding/conversion/network work runs off the main thread.
   change colors the device firmware draws itself (built-in clock styles,
   effects) — only colors the phone sends.
 
+## Testing without a physical display
+
+### Demo display mode
+
+The app can use a built-in simulated panel instead of Bluetooth hardware — useful on an
+emulator, a spare phone, or for UI work without a panel nearby.
+
+- Enable it with **"Try demo display (no hardware)"** on Home, or the **"Demo display
+  (no hardware)"** switch under Settings → Connection. The header pill shows `DEMO` and
+  the device is named **iDotMatrix Demo (32x32)**.
+- It simulates a 32x32 panel: scans find it after a moment, connecting answers the info
+  request with firmware `1.00-demo`, commands are acknowledged, and uploads show chunk
+  progress and respect the Cancel button. No Bluetooth permission is needed.
+- Packet building, image/GIF conversion, colour correction and every screen are still
+  the real code — only the BLE transport and device replies are simulated.
+- For automation, launch straight into demo mode (it connects automatically):
+
+  ```sh
+  adb shell am start -n com.tuancr.idotmatrix/.MainActivity --ez demo true
+  ```
+
+  `--ez demo false` leaves demo mode again (also works when the app is already running).
+  The choice is remembered in the app preferences; leaving demo mode clears the demo
+  device from the reconnect slot.
+
+### Headless emulator live-test helper
+
+`tools/livetest.py` boots a headless Android emulator, builds/installs the APK and gives
+you adb-driven UI inspection and input for live testing while building. Requirements:
+Android SDK (default `~/Android/Sdk`), JDK 17, Python 3 (Pillow for `media`) and an
+emulator-capable CPU (KVM works well; the emulator runs with `-no-window` and SwiftShader,
+so no display server is needed).
+
+```sh
+tools/livetest.py setup                      # once: install emulator + API 35 image, create AVD
+tools/livetest.py start                      # boot the emulator (keep it running while you work)
+tools/livetest.py build                      # ./gradlew :app:assembleDebug
+tools/livetest.py install
+tools/livetest.py launch --fresh             # fresh app data, demo mode, auto-connected
+tools/livetest.py screenshot home            # prints a PNG path; latest.png is always the last one
+tools/livetest.py ui                         # list visible text/content-desc nodes, bounds and tap centers
+tools/livetest.py tap "Try demo display"     # tap the first matching node (text or content-desc)
+tools/livetest.py type "Hello" && tools/livetest.py tap "Send text"
+tools/livetest.py swipe 360 1000 360 300
+tools/livetest.py media                      # generate + push a sample PNG and animated GIF
+tools/livetest.py logcat 80
+tools/livetest.py stop
+```
+
+The helper also supports `tap-xy X Y`, `key back|home|enter|...`, `wait-text "Connected"`,
+and `--index N` on `tap` when several nodes match. Screenshots land in
+`/tmp/opencode/idotmatrix-live/` (or `$IDM_SHOT_DIR`). Typical loop: `build`, `install`,
+`launch --fresh`, `screenshot`, inspect, `tap`/`swipe`, repeat.
+
 ## Next phases
 
 1. Extras chosen after parity: schedules/automations first, then
@@ -73,6 +127,9 @@ all decoding/conversion/network work runs off the main thread.
 
 - `Protocol.kt` — command table, packet builders, upload/device-info parsing
 - `BleClient.kt` — scanning, GATT, write queue, ack waits, upload pacing
+- `DisplayClient.kt` — the connection interface the UI talks to (real or simulated);
+  `DemoDisplay.kt` — the simulated 32x32 display for testing without hardware
+- `tools/livetest.py` — headless emulator + adb live-test helper
 - `ColorCorrection.kt` — the balancing transform (port of
   `idotmatrix/util/color_correction.py`)
 - `ImageConverter.kt` — scale/flatten/balance/encode, `TextRenderer.kt` —
