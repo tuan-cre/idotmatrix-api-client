@@ -751,8 +751,8 @@ fun dialogEntry(
     contentDescription = label
     gravity = Gravity.START or Gravity.CENTER_VERTICAL
     setSlim()
-    textSize = PixelTheme.scaledSp(13f)
-    minHeight = PixelTheme.dp(ctx, 42)
+    textSize = PixelTheme.scaledSp(12.5f)
+    minHeight = PixelTheme.dp(ctx, 36)
     isSelected = selected
     val fill = when {
         danger -> PixelTheme.RED_DARK_FILL
