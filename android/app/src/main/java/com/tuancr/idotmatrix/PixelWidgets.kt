@@ -3,10 +3,15 @@ package com.tuancr.idotmatrix
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.text.InputType
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -31,16 +36,31 @@ fun pixelText(
     shadow: Boolean = true,
 ): TextView = TextView(ctx).apply {
     this.text = text
-    textSize = sizeSp
+    textSize = PixelTheme.scaledSp(sizeSp)
     setTextColor(color)
     typeface = PixelTheme.font(ctx, bold)
     includeFontPadding = false
     if (shadow) PixelTheme.hardShadow(this)
 }
 
+/** Readable sentence-case body text (system sans-serif) for descriptions and logs. */
+fun pixelBody(
+    ctx: Context,
+    text: String,
+    sizeSp: Float = 13f,
+    color: Int = PixelTheme.TEXT_MUTED,
+): TextView = TextView(ctx).apply {
+    this.text = text
+    textSize = PixelTheme.scaledSp(sizeSp)
+    setTextColor(color)
+    typeface = PixelTheme.bodyFont(ctx)
+    includeFontPadding = false
+    setLineSpacing(0f, 0.95f)
+}
+
 fun pixelLabel(ctx: Context, text: String): TextView =
-    pixelText(ctx, text, 12f, PixelTheme.TEXT_MUTED).apply {
-        setPadding(0, PixelTheme.dp(ctx, 4), 0, PixelTheme.dp(ctx, 2))
+    pixelBody(ctx, text).apply {
+        setPadding(0, PixelTheme.dp(ctx, 3), 0, PixelTheme.dp(ctx, 2))
     }
 
 fun sectionHeader(ctx: Context, title: String): LinearLayout {
@@ -88,29 +108,38 @@ open class PixelButton(ctx: Context) : Button(ctx) {
     var fillColor: Int = PixelTheme.STONE_BTN
         private set
 
+    private var snowStyle = true
+
     init {
         typeface = PixelTheme.font(ctx, bold = true)
-        textSize = 14f
+        textSize = PixelTheme.scaledSp(14f)
         isAllCaps = false
         includeFontPadding = false
         gravity = Gravity.CENTER
         minHeight = PixelTheme.dp(ctx, 48)
         minimumWidth = 0
-        val p = PixelTheme.dp(ctx, 12)
-        setPadding(p, PixelTheme.dp(ctx, 8), p, PixelTheme.dp(ctx, 8))
         PixelTheme.hardShadow(this)
-        setStyle(PixelTheme.STONE_BTN, snow = true)
+        applyPadding()
+        setStyle(PixelTheme.STONE_BTN, snow = false)
     }
 
-    fun setStyle(fill: Int, snow: Boolean = true) {
+    private fun applyPadding() {
+        val p = PixelTheme.dp(context, 12)
+        // Snow caps sit along the top of the button face; keep text clear even when it wraps.
+        setPadding(p, PixelTheme.dp(context, if (snowStyle) 14 else 8), p, PixelTheme.dp(context, 8))
+    }
+
+    fun setStyle(fill: Int, snow: Boolean = false) {
         fillColor = fill
+        snowStyle = snow
+        applyPadding()
         background = pixelBevelStateList(fill, snow = snow, snowSeed = nextSnowSeed())
-        setTextColor(if (isEnabled) Color.WHITE else PixelTheme.TEXT_DIM)
+        setTextColor(if (isEnabled) PixelTheme.TEXT else PixelTheme.TEXT_DIM)
     }
 
     fun setSlim() {
         minHeight = PixelTheme.dp(context, 42)
-        textSize = 12f
+        textSize = PixelTheme.scaledSp(12f)
     }
 }
 
@@ -118,7 +147,7 @@ fun pixelButton(
     ctx: Context,
     text: String,
     fill: Int = PixelTheme.STONE_BTN,
-    snow: Boolean = true,
+    snow: Boolean = false,
     slim: Boolean = false,
     danger: Boolean = false,
     onClick: () -> Unit,
@@ -136,7 +165,7 @@ fun stackedButton(
     ctx: Context,
     text: String,
     fill: Int = PixelTheme.STONE_BTN,
-    snow: Boolean = true,
+    snow: Boolean = false,
     danger: Boolean = false,
     weight: Float = 0f,
     onClick: () -> Unit,
@@ -156,7 +185,7 @@ fun stackedButton(
 }
 
 fun pixelIconButton(ctx: Context, icon: String, desc: String, onClick: () -> Unit): FrameLayout {
-    val size = PixelTheme.dp(ctx, 44)
+    val size = PixelTheme.dp(ctx, 48)
     return FrameLayout(ctx).apply {
         background = pixelBevelStateList(PixelTheme.STONE_BTN, snow = false, snowSeed = nextSnowSeed())
         layoutParams = ViewGroup.LayoutParams(size, size)
@@ -166,7 +195,7 @@ fun pixelIconButton(ctx: Context, icon: String, desc: String, onClick: () -> Uni
         val iconView = PixelIconView(ctx).apply {
             this.icon = icon
             layoutParams = FrameLayout.LayoutParams(
-                PixelTheme.dp(ctx, 24), PixelTheme.dp(ctx, 24), Gravity.CENTER
+                PixelTheme.dp(ctx, 20), PixelTheme.dp(ctx, 20), Gravity.CENTER
             )
         }
         addView(iconView)
@@ -192,7 +221,7 @@ class PixelChip(ctx: Context, label: String, val onClick: () -> Unit) : PixelBut
     fun setChipSelected(selected: Boolean) {
         isSelected = selected
         setStyle(if (selected) PixelTheme.GREEN_DARK else PixelTheme.PANEL_DARK, snow = false)
-        setTextColor(if (selected) Color.WHITE else PixelTheme.TEXT_MUTED)
+        setTextColor(if (selected) PixelTheme.TEXT else PixelTheme.TEXT_MUTED)
     }
 }
 
@@ -234,7 +263,7 @@ class PixelSliderView(ctx: Context) : View(ctx) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val desired = PixelTheme.dp(context, 32)
+        val desired = PixelTheme.dp(context, 40)
         setMeasuredDimension(
             resolveSize(MeasureSpec.getSize(widthMeasureSpec), widthMeasureSpec),
             resolveSize(desired, heightMeasureSpec),
@@ -244,7 +273,7 @@ class PixelSliderView(ctx: Context) : View(ctx) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val unit = PixelTheme.dp(context, 2).coerceAtLeast(2)
-        val knob = PixelTheme.dp(context, 24)
+        val knob = PixelTheme.dp(context, 26)
         val trackH = PixelTheme.dp(context, 12)
         val trackTop = (height - trackH) / 2
         val trackLeft = knob / 2
@@ -284,7 +313,7 @@ class PixelSliderView(ctx: Context) : View(ctx) {
     }
 
     private fun valueAt(x: Float): Int {
-        val knob = PixelTheme.dp(context, 24)
+        val knob = PixelTheme.dp(context, 26)
         val trackLeft = knob / 2f
         val trackRight = width - knob / 2f
         if (trackRight <= trackLeft) return value
@@ -387,7 +416,7 @@ class PixelSliderRow(
 
 // ------------------------------------------------------------------- switch
 
-/** Chunky on/off switch: recessed track, square knob that slides (green when on). */
+/** Chunky on/off switch: recessed track with ON/OFF caption, sliding square knob (green when on). */
 class PixelSwitchView(ctx: Context) : View(ctx) {
 
     var checked: Boolean = false
@@ -395,41 +424,64 @@ class PixelSwitchView(ctx: Context) : View(ctx) {
 
     var onToggled: ((Boolean) -> Unit)? = null
 
-    private val paint = android.graphics.Paint().apply { isAntiAlias = false }
-    private val knobDrawable = PixelBevelDrawable(if (checked) PixelTheme.GREEN else PixelTheme.EDGE_MID, snowSeed = nextSnowSeed())
+    private val paint = Paint().apply { isAntiAlias = false }
+    private val labelPaint = Paint().apply {
+        isAntiAlias = false
+        textAlign = Paint.Align.CENTER
+        typeface = PixelTheme.font(ctx, bold = true)
+        textSize = PixelTheme.dp(ctx, 8).toFloat()
+    }
+    private var knobDrawable = PixelBevelDrawable(PixelTheme.EDGE_MID, snowSeed = nextSnowSeed())
 
     init {
         isFocusable = true
         isClickable = true
-        contentDescription = "switch"
+        contentDescription = "Off"
     }
 
     fun setChecked(v: Boolean, notify: Boolean = false) {
         if (checked == v) return
         checked = v
+        knobDrawable = PixelBevelDrawable(if (v) PixelTheme.GREEN else PixelTheme.EDGE_MID, snowSeed = nextSnowSeed())
+        contentDescription = if (v) "On" else "Off"
         invalidate()
         if (notify) onToggled?.invoke(v)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         setMeasuredDimension(
-            resolveSize(PixelTheme.dp(context, 56), widthMeasureSpec),
-            resolveSize(PixelTheme.dp(context, 32), heightMeasureSpec),
+            resolveSize(PixelTheme.dp(context, 64), widthMeasureSpec),
+            resolveSize(PixelTheme.dp(context, 34), heightMeasureSpec),
         )
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val unit = PixelTheme.dp(context, 2).coerceAtLeast(2)
-        // track
+        // track: black outline + recessed inner well
         paint.color = PixelTheme.OUTLINE
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
         paint.color = if (checked) PixelTheme.GREEN_DARK else PixelTheme.SLOT
         canvas.drawRect(unit.toFloat(), unit.toFloat(), (width - unit).toFloat(), (height - unit).toFloat(), paint)
-        // knob
+        paint.color = if (checked) PixelTheme.darken(PixelTheme.GREEN_DARK, 0.8f) else PixelTheme.OUTLINE
+        canvas.drawRect(
+            (unit * 2).toFloat(), (height - unit * 2).toFloat(),
+            (width - unit * 2).toFloat(), (height - unit).toFloat(), paint,
+        )
+
+        // ON/OFF caption in the free half of the track
         val knobSize = height - unit * 4
         val knobX = if (checked) width - unit * 2 - knobSize else unit * 2
         val knobY = unit * 2
+        val text = if (checked) "ON" else "OFF"
+        labelPaint.color = if (checked) PixelTheme.SNOW else PixelTheme.TEXT_DIM
+        val areaLeft = if (checked) unit * 2f else (knobX + knobSize).toFloat()
+        val areaRight = if (checked) knobX.toFloat() else (width - unit * 2).toFloat()
+        val fm = labelPaint.fontMetrics
+        val baseline = height / 2f - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(text, (areaLeft + areaRight) / 2f, baseline, labelPaint)
+
+        // knob
         knobDrawable.bounds = Rect(knobX, knobY, knobX + knobSize, knobY + knobSize)
         knobDrawable.draw(canvas)
     }
@@ -449,7 +501,7 @@ class PixelSwitchView(ctx: Context) : View(ctx) {
     }
 }
 
-/** Label on the left, [PixelSwitchView] on the right. */
+/** Label on the left, [PixelSwitchView] on the right. The whole row is a 48dp tap target. */
 class PixelToggleRow(
     ctx: Context,
     label: String,
@@ -472,8 +524,11 @@ class PixelToggleRow(
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = PixelTheme.dp(ctx, 48)
         val nameView = pixelText(ctx, label, 14f, PixelTheme.TEXT).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
         }
         addView(nameView)
         switch.setChecked(initial, notify = false)
@@ -481,8 +536,12 @@ class PixelToggleRow(
         addView(switch)
         layoutParams = LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = PixelTheme.dp(ctx, 6) }
-        setPadding(0, PixelTheme.dp(ctx, 4), 0, PixelTheme.dp(ctx, 4))
+        ).apply { topMargin = PixelTheme.dp(ctx, 4) }
+        setPadding(PixelTheme.dp(ctx, 4), PixelTheme.dp(ctx, 2), PixelTheme.dp(ctx, 4), PixelTheme.dp(ctx, 2))
+        background = android.graphics.drawable.StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), PixelBevelDrawable(PixelTheme.SLOT, recessed = true))
+            addState(intArrayOf(), android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+        }
         setOnClickListener { checked = !checked; onChanged(checked) }
     }
 }
@@ -521,7 +580,7 @@ class PixelSelectorField(
         row.addView(valueView)
         val chevron = PixelIconView(ctx).apply {
             icon = "chevron_down"
-            layoutParams = LinearLayout.LayoutParams(PixelTheme.dp(ctx, 18), PixelTheme.dp(ctx, 18))
+            layoutParams = LinearLayout.LayoutParams(PixelTheme.dp(ctx, 14), PixelTheme.dp(ctx, 14))
         }
         row.addView(chevron)
         addView(row)
@@ -533,20 +592,47 @@ class PixelSelectorField(
     }
 }
 
-fun pixelTextField(ctx: Context, hint: String, multiline: Boolean = false): EditText =
+fun pixelTextField(
+    ctx: Context,
+    hint: String,
+    multiline: Boolean = false,
+    onImeDone: (() -> Unit)? = null,
+): EditText =
     EditText(ctx).apply {
         this.hint = hint
-        textSize = 15f
+        textSize = PixelTheme.scaledSp(15f)
         typeface = PixelTheme.font(ctx)
-        setTextColor(Color.rgb(224, 224, 224))
+        setTextColor(PixelTheme.TEXT)
         setHintTextColor(PixelTheme.TEXT_DIM)
         background = PixelBevelDrawable(PixelTheme.SLOT, recessed = true)
         val p = PixelTheme.dp(ctx, 10)
         setPadding(p, p, p, p)
         isSingleLine = !multiline
         if (multiline) {
+            // Keep wrapping without TYPE_TEXT_FLAG_MULTI_LINE so the IME shows Done
+            // (which sends the text) instead of a newline key.
+            setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
+            setHorizontallyScrolling(false)
             minLines = 2
             gravity = Gravity.TOP or Gravity.START
+            maxLines = 8
+        }
+        if (onImeDone != null) {
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            setOnEditorActionListener { _, actionId, event ->
+                val clicked = actionId == EditorInfo.IME_ACTION_DONE ||
+                    actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_GO
+                val enterDown = event != null &&
+                    event.keyCode == android.view.KeyEvent.KEYCODE_ENTER &&
+                    event.action == android.view.KeyEvent.ACTION_DOWN &&
+                    actionId == EditorInfo.IME_NULL
+                if (clicked || enterDown) {
+                    (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                        ?.hideSoftInputFromWindow(windowToken, 0)
+                    onImeDone()
+                    true
+                } else false
+            }
         }
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -561,6 +647,7 @@ class PixelProgressView(ctx: Context) : View(ctx) {
     var fraction: Float = -1f
         set(value) {
             field = value
+            if (value < 0f && isAttachedToWindow) startTicker() else stopTicker()
             invalidate()
         }
 
@@ -568,21 +655,29 @@ class PixelProgressView(ctx: Context) : View(ctx) {
 
     private val ticker = object : Runnable {
         override fun run() {
-            if (isAttachedToWindow) {
+            if (isAttachedToWindow && fraction < 0f) {
                 invalidate()
-                postDelayed(this, 90)
+                postDelayed(this, 120)
             }
         }
     }
 
+    private fun startTicker() {
+        removeCallbacks(ticker)
+        postDelayed(ticker, 120)
+    }
+
+    private fun stopTicker() {
+        removeCallbacks(ticker)
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        removeCallbacks(ticker)
-        post(ticker)
+        if (fraction < 0f) startTicker()
     }
 
     override fun onDetachedFromWindow() {
-        removeCallbacks(ticker)
+        stopTicker()
         super.onDetachedFromWindow()
     }
 
@@ -708,6 +803,7 @@ fun dialogEntry(
     contentDescription = label
     gravity = Gravity.START or Gravity.CENTER_VERTICAL
     setSlim()
+    minHeight = PixelTheme.dp(ctx, 46)
     isSelected = selected
     setStyle(if (danger) PixelTheme.RED_DARK_FILL else PixelTheme.PANEL_DARK, snow = false)
     setTextColor(if (danger) PixelTheme.RED else if (selected) PixelTheme.GOLD else PixelTheme.TEXT)

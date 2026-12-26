@@ -18,18 +18,18 @@ class SnowOverlayView(ctx: Context) : View(ctx) {
         set(value) {
             field = value
             visibility = if (value && reducedMotionOff()) VISIBLE else GONE
-            if (field) startFalling() else stopFalling()
+            if (field && isAttachedToWindow && windowVisibility == VISIBLE) startFalling() else stopFalling()
         }
 
     private val paint = Paint().apply {
         isAntiAlias = false
         color = PixelTheme.SNOW
-        alpha = 220
+        alpha = 150
     }
 
     private data class Flake(var x: Float, var y: Float, val size: Float, val speed: Float, val drift: Float)
 
-    private val flakes: List<Flake> = List(36) { i ->
+    private val flakes: List<Flake> = List(18) { i ->
         val r = Random(4000 + i * 37)
         Flake(
             x = r.nextFloat(),
@@ -44,7 +44,7 @@ class SnowOverlayView(ctx: Context) : View(ctx) {
 
     private val ticker = object : Runnable {
         override fun run() {
-            if (!snowEnabled || !isAttachedToWindow) return
+            if (!snowEnabled || !isAttachedToWindow || windowVisibility != VISIBLE) return
             val now = System.currentTimeMillis()
             val dt = (now - lastFrameMs).coerceIn(0, 100).toFloat()
             lastFrameMs = now
@@ -59,7 +59,7 @@ class SnowOverlayView(ctx: Context) : View(ctx) {
                 if (flake.x > 1.02f) flake.x = -0.02f
             }
             invalidate()
-            postDelayed(this, 90)
+            postDelayed(this, 120)
         }
     }
 
@@ -89,12 +89,17 @@ class SnowOverlayView(ctx: Context) : View(ctx) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (snowEnabled) startFalling()
+        if (snowEnabled && windowVisibility == VISIBLE) startFalling()
     }
 
     override fun onDetachedFromWindow() {
         stopFalling()
         super.onDetachedFromWindow()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE && snowEnabled && reducedMotionOff()) startFalling() else stopFalling()
     }
 
     override fun onDraw(canvas: Canvas) {

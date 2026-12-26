@@ -81,7 +81,7 @@ class PixelBevelDrawable(
         if (selected) {
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = s.toFloat()
-            paint.color = Color.WHITE
+            paint.color = Color.rgb(198, 214, 230)
             val sel = Rect(inner.left + s, inner.top + s, inner.right - s, inner.bottom - s)
             canvas.drawRect(sel, paint)
             paint.style = Paint.Style.FILL
@@ -98,48 +98,39 @@ class PixelBevelDrawable(
         paint.color = PixelTheme.TOOLTIP_FILL
         canvas.drawRect(inner, paint)
         // lighter top/left, teal-ish bottom/right hints
-        paint.color = Color.rgb(90, 60, 255)
+        paint.color = Color.rgb(102, 110, 168)
         canvas.drawRect(inner.left.toFloat(), inner.top.toFloat(), inner.right.toFloat(), (inner.top + s).toFloat(), paint)
         canvas.drawRect(inner.left.toFloat(), inner.top.toFloat(), (inner.left + s).toFloat(), inner.bottom.toFloat(), paint)
-        paint.color = Color.rgb(0, 140, 160)
+        paint.color = Color.rgb(74, 130, 138)
         canvas.drawRect(inner.left.toFloat(), (inner.bottom - s).toFloat(), inner.right.toFloat(), inner.bottom.toFloat(), paint)
         canvas.drawRect((inner.right - s).toFloat(), inner.top.toFloat(), inner.right.toFloat(), inner.bottom.toFloat(), paint)
     }
 
     private fun drawSnow(canvas: Canvas, inner: Rect, s: Int) {
         val random = Random(snowSeed * 7919 + inner.width())
-        val bandH = (s * 3).toFloat()
+        val bandH = (s * 2.1f).toFloat()
         val segW = maxOf((s * 4).toFloat(), 6f)
         var x = inner.left.toFloat()
         var i = 0
         while (x < inner.right) {
             val segRight = minOf(x + segW, inner.right.toFloat())
-            val depth = bandH + random.nextInt(-s, s + 1).toFloat()
+            val depth = bandH + random.nextInt(-s / 2, s / 2 + 1).toFloat()
             paint.color = PixelTheme.SNOW
             canvas.drawRect(x, inner.top.toFloat(), segRight, inner.top + depth, paint)
             // icy underside strip
             paint.color = PixelTheme.ICE
             canvas.drawRect(x, inner.top + depth - s, segRight, inner.top + depth, paint)
-            // occasional hanging drip pixel column
-            if (random.nextInt(4) == 0) {
-                paint.color = PixelTheme.SNOW
-                canvas.drawRect(x, inner.top + depth, x + s, inner.top + depth + s * 1.5f, paint)
-            }
             x = segRight
             i++
         }
-        // a few sparkles on the snow
-        paint.color = Color.WHITE
-        val sparkles = 2 + (inner.width() / 90)
-        repeat(sparkles) {
-            val sx = inner.left + random.nextInt(1, maxOf(2, inner.width() - 1))
-            canvas.drawRect(sx.toFloat(), inner.top.toFloat(), sx + s.toFloat(), inner.top + s.toFloat(), paint)
-        }
-        i.hashCode() // (keeps i referenced; snow pattern is per-instance)
+        // one soft highlight strip instead of scattered sparkles
+        paint.color = Color.argb(80, 255, 255, 255)
+        canvas.drawRect(inner.left.toFloat(), inner.top.toFloat(), inner.right.toFloat(), inner.top + s.toFloat(), paint)
+        i.hashCode()
     }
 
     private fun unit(b: Rect): Int =
-        min(b.width(), b.height()).let { minOf(maxOf(it / 14, 2), 6) }
+        min(b.width(), b.height()).let { minOf(maxOf(it / 18, 2), 4) }
 
     override fun setAlpha(alpha: Int) {
         paint.alpha = alpha

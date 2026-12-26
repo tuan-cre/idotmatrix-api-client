@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark window/status/navigation colors so launch never flashes white. -->
+    <style name="PixelAppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/pixel_bg</item>
+        <item name="android:colorBackground">@color/pixel_bg</item>
+        <item name="android:statusBarColor">@color/pixel_bg</item>
+        <item name="android:navigationBarColor">@color/pixel_nav</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

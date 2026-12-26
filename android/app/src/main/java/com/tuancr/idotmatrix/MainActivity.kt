@@ -24,6 +24,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.TextUtils
@@ -138,6 +139,7 @@ class MainActivity : Activity() {
     private var homeDeviceName: TextView? = null
     private var homeDeviceSub: TextView? = null
     private var homeScanButton: PixelButton? = null
+    private var homeHeroScanButton: PixelButton? = null
     private var homeReconnectButton: PixelButton? = null
     private var homePanelSelector: PixelSelectorField? = null
     private var homeDeviceList: ListView? = null
@@ -319,16 +321,16 @@ class MainActivity : Activity() {
                         settingsValues["panel"]?.text = sizeText
                         settingsValues["status"]?.text =
                             if (info.passwordProtected) "Connected (password protected)" else "Connected"
-                        homeDeviceSub?.text = "$name · $sizeText · firmware ${info.firmwareVersion}"
+                        homeDeviceSub?.text = "$sizeText · firmware ${info.firmwareVersion}"
                         if (panelSizeIndex() == 0 && info.screenSize != null) {
                             val label = "Auto — ${info.screenSize}"
                             homePanelSelector?.setValue(label)
                             settingsPanelSelector?.setValue("Auto — ${info.screenSize}")
                         }
-                        setStatus("Connected: firmware ${info.firmwareVersion}, screen $sizeText.")
+                        setStatus("Connected: $sizeText, firmware ${info.firmwareVersion}")
                     } else {
                         settingsValues["status"]?.text = "Connected (no info reply)"
-                        homeDeviceSub?.text = "$name · connected"
+                        homeDeviceSub?.text = "Connected · no device info reply"
                         setStatus("Connected, but the device info did not answer — pick the panel size manually.")
                     }
                     refreshConnectionUi()
@@ -416,16 +418,17 @@ class MainActivity : Activity() {
         header.addView(pill)
         shell.addView(header)
 
-        // status strip (always visible)
+        // status strip (always visible, compact single/two-line feedback)
         statusTextView = pixelText(this, "Not connected. Open Home, tap Scan, then tap your panel.", 12f, PixelTheme.TEXT_MUTED).apply {
             background = PixelBevelDrawable(PixelTheme.SLOT, recessed = true)
             val p = PixelTheme.dp(this@MainActivity, 10)
-            setPadding(p, PixelTheme.dp(this@MainActivity, 7), p, PixelTheme.dp(this@MainActivity, 7))
+            setPadding(p, PixelTheme.dp(this@MainActivity, 6), p, PixelTheme.dp(this@MainActivity, 6))
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
+            setLineSpacing(0f, 0.88f)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) ; leftMargin = PixelTheme.dp(this@MainActivity, 10); rightMargin = PixelTheme.dp(this@MainActivity, 10) }
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) ; leftMargin = PixelTheme.dp(this@MainActivity, 10); rightMargin = PixelTheme.dp(this@MainActivity, 10) }
         }
         shell.addView(statusTextView)
 
@@ -476,7 +479,7 @@ class MainActivity : Activity() {
         // hotbar (bottom navigation)
         hotbar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = PixelBevelDrawable(Color.rgb(13, 15, 20))
+            background = PixelBevelDrawable(PixelTheme.SLOT)
             val p = PixelTheme.dp(this@MainActivity, 8)
             setPadding(p, PixelTheme.dp(this@MainActivity, 6), p, PixelTheme.dp(this@MainActivity, 10))
             layoutParams = LinearLayout.LayoutParams(
@@ -491,8 +494,10 @@ class MainActivity : Activity() {
                     leftMargin = PixelTheme.dp(this@MainActivity, 3)
                     rightMargin = PixelTheme.dp(this@MainActivity, 3)
                 }
-                val pv = PixelTheme.dp(this@MainActivity, 8)
-                setPadding(pv, pv, pv, pv)
+                setPadding(
+                    PixelTheme.dp(this@MainActivity, 4), PixelTheme.dp(this@MainActivity, 7),
+                    PixelTheme.dp(this@MainActivity, 4), PixelTheme.dp(this@MainActivity, 8),
+                )
                 isClickable = true
                 isFocusable = true
                 contentDescription = def.second
@@ -501,11 +506,12 @@ class MainActivity : Activity() {
             val iconView = PixelIconView(this).apply {
                 icon = def.third
                 layoutParams = LinearLayout.LayoutParams(
-                    PixelTheme.dp(this@MainActivity, 26), PixelTheme.dp(this@MainActivity, 26)
+                    PixelTheme.dp(this@MainActivity, 22), PixelTheme.dp(this@MainActivity, 22)
                 )
             }
             slot.addView(iconView)
-            val label = pixelText(this, def.second, 9f, PixelTheme.TEXT_MUTED, bold = true).apply {
+            val shortLabel = HOTBAR_LABELS.getOrElse(index) { def.second }
+            val label = pixelText(this, shortLabel, 10f, PixelTheme.TEXT_MUTED, bold = true).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(0, PixelTheme.dp(this@MainActivity, 3), 0, 0)
@@ -759,7 +765,7 @@ class MainActivity : Activity() {
             view.setTextColor(
                 when (kind) {
                     KIND_ERROR -> PixelTheme.RED
-                    KIND_SUCCESS -> Color.rgb(150, 255, 140)
+                    KIND_SUCCESS -> Color.rgb(156, 208, 146)
                     KIND_PROGRESS -> PixelTheme.AQUA
                     else -> PixelTheme.TEXT_MUTED
                 }
@@ -856,8 +862,8 @@ class MainActivity : Activity() {
         val panel = tooltipPanel(this)
         panel.addView(pixelText(this, title, 17f, PixelTheme.GOLD, bold = true))
         if (!subtitle.isNullOrBlank()) {
-            panel.addView(pixelText(this, subtitle, 12f, PixelTheme.TEXT_MUTED).apply {
-                setPadding(0, PixelTheme.dp(this@MainActivity, 4), 0, 0)
+            panel.addView(pixelBody(this, subtitle, 13f, PixelTheme.TEXT_MUTED).apply {
+                setPadding(0, PixelTheme.dp(this@MainActivity, 6), 0, PixelTheme.dp(this@MainActivity, 2))
             })
         }
         return panel
@@ -1001,7 +1007,10 @@ class MainActivity : Activity() {
                 }
             )
             listOfNotNull(homePreview, rhythmPreview, picPreview, gifPreview).forEach { it.setConnected(connected) }
-            homeScanButton?.text = if (scanning) "Stop scan" else "Scan for displays"
+            val scanLabel = if (scanning) "Stop scan" else "Scan for displays"
+            homeScanButton?.text = scanLabel
+            homeHeroScanButton?.text = scanLabel
+            homeHeroScanButton?.visibility = if (connected) View.GONE else View.VISIBLE
             homeDemoButton?.text = if (demo) "Leave demo mode" else "Try demo display (no hardware)"
             homeDemoButton?.setStyle(if (demo) PixelTheme.PANEL_DARK else PixelTheme.AQUA_DARK, snow = false)
             settingsDemoToggle?.checked = demo
@@ -1268,27 +1277,34 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             background = pixelBevelStateList(PixelTheme.PANEL_DARK, snow = false, snowSeed = nextSnowSeed())
-            val p = PixelTheme.dp(this@MainActivity, 10)
-            setPadding(p, p, p, p)
+            val hp = PixelTheme.dp(this@MainActivity, 6)
+            val vp = PixelTheme.dp(this@MainActivity, 8)
+            setPadding(hp, vp, hp, vp)
+            minimumHeight = PixelTheme.dp(this@MainActivity, 78)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = PixelTheme.dp(this@MainActivity, 4)
-                rightMargin = PixelTheme.dp(this@MainActivity, 4)
+                leftMargin = PixelTheme.dp(this@MainActivity, 3)
+                rightMargin = PixelTheme.dp(this@MainActivity, 3)
             }
             isClickable = true
+            isFocusable = true
+            contentDescription = label
             setOnClickListener { onClick() }
         }
         val iconView = PixelIconView(this).apply {
             this.icon = icon
             layoutParams = LinearLayout.LayoutParams(
-                PixelTheme.dp(this@MainActivity, 30), PixelTheme.dp(this@MainActivity, 30)
+                PixelTheme.dp(this@MainActivity, 22), PixelTheme.dp(this@MainActivity, 22)
             )
         }
         tile.addView(iconView)
-        tile.addView(pixelText(this, label, 12f, PixelTheme.TEXT, bold = true).apply {
+        tile.addView(pixelText(this, label, 11f, PixelTheme.TEXT, bold = true).apply {
             gravity = Gravity.CENTER
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setLineSpacing(0f, 0.88f)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 5) }
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
         })
         row.addView(tile)
     }
@@ -1298,69 +1314,100 @@ class MainActivity : Activity() {
     private fun buildHome(): View {
         val (scroll, page) = scrollPage()
 
-        // preview / device card
+        // compact hero: square panel preview + device summary + power in one row
         val hero = pixelCard(this, snow = true)
         page.addView(hero)
-        hero.addView(pixelText(this, "YOUR DISPLAY", 11f, PixelTheme.GOLD, bold = true))
+        val heroRow = horizontalRow(this, 0)
+        hero.addView(heroRow)
         homePreview = PanelPreviewView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 200)
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) }
+                PixelTheme.dp(this@MainActivity, 118), PixelTheme.dp(this@MainActivity, 118)
+            )
         }
-        hero.addView(homePreview)
-        homeDeviceName = pixelText(this, "Not connected", 17f, PixelTheme.TEXT, bold = true).apply {
+        heroRow.addView(homePreview)
+        val info = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = PixelTheme.dp(this@MainActivity, 12)
+            }
+        }
+        heroRow.addView(info)
+        info.addView(pixelText(this, "YOUR DISPLAY", 10f, PixelTheme.GOLD, bold = true))
+        homeDeviceName = pixelText(this, "Not connected", 14f, PixelTheme.TEXT, bold = true).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setLineSpacing(0f, 0.88f)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) }
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 2) }
         }
-        hero.addView(homeDeviceName)
-        homeDeviceSub = pixelText(this, "Not connected — scan and tap your display.", 12f, PixelTheme.TEXT_MUTED).apply {
+        info.addView(homeDeviceName)
+        homeDeviceSub = pixelText(this, "Not connected — scan and tap your display.", 11f, PixelTheme.TEXT_MUTED).apply {
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            setLineSpacing(0f, 0.88f)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        hero.addView(homeDeviceSub)
+        info.addView(homeDeviceSub)
         val powerRow = PixelToggleRow(this, "Power", powerOn) { on ->
             powerOn = on
             sendCommandUi(Protocol.screenOnOffCommand(on), if (on) "Screen on." else "Screen off.")
         }
-        hero.addView(powerRow)
+        info.addView(powerRow)
+        homeHeroScanButton = stackedButton(hero, this, "Scan for displays", fill = PixelTheme.GREEN_DARK) {
+            toggleScan()
+        }.apply {
+            visibility = if (ble.isConnected) View.GONE else View.VISIBLE
+        }
+
+        // quick actions grid (first thing below the compact hero)
+        page.addView(sectionHeader(this, "Quick actions"))
+        val gridCard = pixelCard(this)
+        page.addView(gridCard)
+        val tiles: List<List<Triple<String, String, () -> Unit>>> = listOf(
+            listOf(
+                Triple("pencil", "Graffiti") { openScreen(SCREEN_GRAFFITI) },
+                Triple("play", "Animation") { openScreen(SCREEN_GIF) },
+                Triple("text", "Text") { openScreen(SCREEN_TEXT) },
+            ),
+            listOf(
+                Triple("picture", "Picture") { openScreen(SCREEN_PICTURE) },
+                Triple("clock", "Timers") { openScreen(SCREEN_TOOLS) },
+                Triple("bell", "Alarms") { openScreen(SCREEN_ALARMS) },
+            ),
+            listOf(
+                Triple("palette", "Color & FX") { openScreen(SCREEN_COLOR_TOOLS) },
+                Triple("box", "Slots") { openScreen(SCREEN_SLOTS) },
+                Triple("cloud", "Cloud") { showTab(2) },
+            ),
+        )
+        for ((rowIndex, rowTiles) in tiles.withIndex()) {
+            val row = horizontalRow(this, if (rowIndex == 0) 2 else 6)
+            gridCard.addView(row)
+            for ((icon, label, action) in rowTiles) {
+                quickTile(row, icon, label, action)
+            }
+        }
+
+        // screen brightness
+        page.addView(sectionHeader(this, "Screen"))
+        val screenCard = pixelCard(this)
+        page.addView(screenCard)
         val brightnessRow = PixelSliderRow(
             this, "Brightness", 5, 100, prefs.getInt("brightness", 80), percent = true,
             onChanged = { v -> prefs.edit().putInt("brightness", v).apply() },
             onStop = { v -> sendCommandUi(Protocol.brightnessCommand(v), "Brightness $v% sent.") },
         )
-        hero.addView(brightnessRow)
+        screenCard.addView(brightnessRow)
 
         // connection card
         page.addView(sectionHeader(this, "Connection"))
         val connCard = pixelCard(this)
         page.addView(connCard)
         homeScanButton = stackedButton(connCard, this, "Scan for displays", fill = PixelTheme.GREEN_DARK) {
-            if (scanning) {
-                ble.stopScan()
-                scanning = false
-                refreshConnectionUi()
-                setStatus("Scan stopped.")
-            } else {
-                when {
-                    ble.isDemo -> {
-                        pendingScan = false
-                        ble.startScan()
-                    }
-                    !ble.isBluetoothAvailable -> setStatus("Bluetooth LE is not available on this device.")
-                    !ble.isBluetoothEnabled -> setStatus("Bluetooth is off — turn it on, then scan again.")
-                    else -> {
-                        pendingScan = true
-                        if (ensureBlePermissions()) {
-                            pendingScan = false
-                            ble.startScan()
-                        } else {
-                            setStatus("Allow Nearby devices permission, then tap Scan again.")
-                        }
-                    }
-                }
-            }
+            toggleScan()
         }
         homeReconnectButton = stackedButton(connCard, this, "Reconnect", fill = PixelTheme.PANEL_DARK, snow = false) {
             val addr = rememberedDevice().second
@@ -1384,7 +1431,7 @@ class MainActivity : Activity() {
             divider = null
             dividerHeight = 0
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 132)
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 108)
             )
             setOnItemClickListener { _, _, position, _ ->
                 deviceObjects.getOrNull(position)?.let { connectDevice(it) }
@@ -1403,36 +1450,34 @@ class MainActivity : Activity() {
         }
         connCard.addView(homePanelSelector)
         if (deviceObjects.isNotEmpty()) homeEmptyText?.visibility = View.GONE
+        return scroll
+    }
 
-        // quick actions grid
-        page.addView(sectionHeader(this, "Quick actions"))
-        val gridCard = pixelCard(this)
-        page.addView(gridCard)
-        val tiles: List<List<Triple<String, String, () -> Unit>>> = listOf(
-            listOf(
-                Triple("pencil", "Graffiti") { openScreen(SCREEN_GRAFFITI) },
-                Triple("play", "Animation") { openScreen(SCREEN_GIF) },
-                Triple("text", "Text") { openScreen(SCREEN_TEXT) },
-            ),
-            listOf(
-                Triple("picture", "Picture") { openScreen(SCREEN_PICTURE) },
-                Triple("clock", "Clock & timers") { openScreen(SCREEN_TOOLS) },
-                Triple("bell", "Alarms") { openScreen(SCREEN_ALARMS) },
-            ),
-            listOf(
-                Triple("palette", "Color & FX") { openScreen(SCREEN_COLOR_TOOLS) },
-                Triple("box", "Slots") { openScreen(SCREEN_SLOTS) },
-                Triple("cloud", "Cloud") { showTab(2) },
-            ),
-        )
-        for ((rowIndex, rowTiles) in tiles.withIndex()) {
-            val row = horizontalRow(this, if (rowIndex == 0) 2 else 8)
-            gridCard.addView(row)
-            for ((icon, label, action) in rowTiles) {
-                quickTile(row, icon, label, action)
+    private fun toggleScan() {
+        if (scanning) {
+            ble.stopScan()
+            scanning = false
+            refreshConnectionUi()
+            setStatus("Scan stopped.")
+            return
+        }
+        when {
+            ble.isDemo -> {
+                pendingScan = false
+                ble.startScan()
+            }
+            !ble.isBluetoothAvailable -> setStatus("Bluetooth LE is not available on this device.")
+            !ble.isBluetoothEnabled -> setStatus("Bluetooth is off — turn it on, then scan again.")
+            else -> {
+                pendingScan = true
+                if (ensureBlePermissions()) {
+                    pendingScan = false
+                    ble.startScan()
+                } else {
+                    setStatus("Allow Nearby devices permission, then tap Scan again.")
+                }
             }
         }
-        return scroll
     }
 
     // ---- Model / My Material ----
@@ -1463,7 +1508,7 @@ class MainActivity : Activity() {
         val filters = listOf("ALL" to "All", "PICTURE" to "Pics", "GIF" to "GIFs", "DRAWING" to "Draw", "AUDIO" to "Audio")
         for ((key, label) in filters) {
             val chip = PixelChip(this, label) {
-            }.also { it.textSize = 11f }
+            }.also { it.textSize = PixelTheme.scaledSp(11f) }
             chip.setOnClickListener {
                 libraryFilter = key
                 refreshLibraryChips()
@@ -1937,7 +1982,7 @@ class MainActivity : Activity() {
         page.addView(sectionHeader(this, "Diagnostics"))
         val diagCard = pixelCard(this)
         page.addView(diagCard)
-        settingsDiagnosticsText = pixelText(this, recentLogText(), 11f, PixelTheme.TEXT_MUTED).apply {
+        settingsDiagnosticsText = pixelBody(this, recentLogText(), 12f, PixelTheme.TEXT_MUTED).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
@@ -2077,7 +2122,9 @@ class MainActivity : Activity() {
         page.addView(sectionHeader(this, "Text"))
         val card = pixelCard(this)
         page.addView(card)
-        textInputView = pixelTextField(this, "Text to show", multiline = true)
+        textInputView = pixelTextField(this, "Send on Done — type text to show", multiline = true) {
+            sendText()
+        }
         card.addView(textInputView)
         textModeSelector = PixelSelectorField(this, "Text mode", TEXT_MODE_OPTIONS[textModePos]) {
             showChoiceDialog("Text mode", TEXT_MODE_OPTIONS, textModePos) { picked ->
@@ -2412,7 +2459,7 @@ class MainActivity : Activity() {
                 if (alarmWeekdays.contains(index)) alarmWeekdays.remove(index) else alarmWeekdays.add(index)
                 alarmWeekdayChips.forEachIndexed { i, c -> c.setChipSelected(alarmWeekdays.contains(i)) }
             }
-            chip.textSize = 10f
+            chip.textSize = PixelTheme.scaledSp(10f)
             alarmWeekdayChips.add(chip)
             weekdayRow.addView(chip)
         }
@@ -2483,7 +2530,7 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ pickers & permissions
 
     private fun launchImagePicker() {
-        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             type = "image/*"
             addCategory(Intent.CATEGORY_OPENABLE)
         }
@@ -2491,7 +2538,7 @@ class MainActivity : Activity() {
     }
 
     private fun launchGifPicker() {
-        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             type = "image/gif"
             addCategory(Intent.CATEGORY_OPENABLE)
         }
@@ -2499,7 +2546,7 @@ class MainActivity : Activity() {
     }
 
     private fun launchAudioPicker() {
-        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             type = "audio/*"
             addCategory(Intent.CATEGORY_OPENABLE)
         }
@@ -3140,7 +3187,7 @@ class MainActivity : Activity() {
         return file
     }
 
-    private fun displayNameFor(uri: Uri): String {
+    private fun queryDisplayName(uri: Uri): String? {
         try {
             contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
@@ -3150,6 +3197,65 @@ class MainActivity : Activity() {
             }
         } catch (_: Exception) {
         }
+        return null
+    }
+
+    private fun looksLikeSyntheticPickerName(name: String): Boolean =
+        name.matches(Regex("^\\d+(\\.[A-Za-z0-9]+)?$"))
+
+    private fun displayNameFor(uri: Uri): String {
+        // The Android photo picker answers DISPLAY_NAME with a synthetic "<id>.png"
+        // for picker URIs (content://media/picker/...). Resolve the backing MediaStore
+        // URI / row first so picked files keep their real names in My Material and
+        // in the editor.
+        val direct = queryDisplayName(uri)
+        val pickerUri = uri.path?.contains("/picker/") == true
+        if (!pickerUri && !direct.isNullOrBlank() && !looksLikeSyntheticPickerName(direct)) {
+            return direct
+        }
+        val mediaUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pickerUri) {
+            try {
+                MediaStore.getMediaUri(applicationContext, uri)
+            } catch (_: Exception) {
+                null
+            }
+        } else null
+        if (mediaUri != null) {
+            val name = queryDisplayName(mediaUri)
+            if (!name.isNullOrBlank() && !looksLikeSyntheticPickerName(name)) return name
+        }
+        val id = (mediaUri ?: uri).lastPathSegment?.substringAfterLast('/')?.toLongOrNull()
+        if (id != null) {
+            val bases = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                listOf(
+                    MediaStore.Files.getContentUri("external"),
+                    MediaStore.Images.Media.getContentUri("external"),
+                    MediaStore.Video.Media.getContentUri("external"),
+                    MediaStore.Audio.Media.getContentUri("external"),
+                )
+            } else {
+                listOf(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                )
+            }
+            for (base in bases) {
+                try {
+                    contentResolver.query(
+                        android.content.ContentUris.withAppendedId(base, id),
+                        arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null,
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val name = cursor.getString(0)
+                            if (!name.isNullOrBlank()) return name
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        if (!direct.isNullOrBlank()) return direct
         return uri.lastPathSegment?.substringAfterLast('/') ?: "media"
     }
 
@@ -3634,14 +3740,14 @@ class MainActivity : Activity() {
                 }
                 thumbBox.addView(imageView)
                 root.addView(thumbBox)
-                val nameView = pixelText(this@MainActivity, "", 11f, PixelTheme.TEXT, bold = true).apply {
+                val nameView = pixelBody(this@MainActivity, "", 12f, PixelTheme.TEXT).apply {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.MIDDLE
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
+                    ).apply { topMargin = PixelTheme.dp(this@MainActivity, 5) }
                 }
-                val metaView = pixelText(this@MainActivity, "", 10f, PixelTheme.TEXT_MUTED)
+                val metaView = pixelBody(this@MainActivity, "", 11f, PixelTheme.TEXT_MUTED)
                 root.addView(nameView)
                 root.addView(metaView)
                 holder = LibraryHolder(imageView, nameView, metaView, fallbackIcon)
@@ -3713,6 +3819,9 @@ class MainActivity : Activity() {
             Triple(3, "Rhythm", "music"),
             Triple(4, "Settings", "gear"),
         )
+
+        /** Short labels that fit the narrow hotbar slots at 10sp (full names stay in the header). */
+        private val HOTBAR_LABELS = listOf("Home", "Model", "Cloud", "Audio", "Setup")
 
         private val PANEL_SIZE_OPTIONS = listOf(
             "Auto (from device)", "32x32", "64x64", "16x16", "24x48 (48 wide x 24 high)"

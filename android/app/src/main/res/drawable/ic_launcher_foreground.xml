@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pixel LED panel with a snow cap, kept inside the adaptive-icon safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- stone frame -->
+    <path android:fillColor="#050609" android:pathData="M28,26h52v56h-52z" />
+    <path android:fillColor="#2B313B" android:pathData="M31,29h46v50h-46z" />
+    <path android:fillColor="#606878" android:pathData="M31,29h46v2h-46z" />
+    <path android:fillColor="#606878" android:pathData="M31,29h2v50h-2z" />
+    <path android:fillColor="#181C24" android:pathData="M31,77h46v2h-46z" />
+    <path android:fillColor="#464C5A" android:pathData="M75,29h2v50h-2z" />
+
+    <!-- snow cap -->
+    <path android:fillColor="#F5FBFF" android:pathData="M27,25h54v4h-54z" />
+    <path android:fillColor="#F5FBFF" android:pathData="M33,29h6v2h-6z" />
+    <path android:fillColor="#F5FBFF" android:pathData="M52,29h5v2h-5z" />
+    <path android:fillColor="#F5FBFF" android:pathData="M69,29h6v2h-6z" />
+    <path android:fillColor="#A9CFE3" android:pathData="M27,29h54v2h-54z" />
+
+    <!-- LED well -->
+    <path android:fillColor="#0A0C12" android:pathData="M36,36h36v36h-36z" />
+
+    <!-- LED pixels (4x4 grid of 6px cells with 2px gaps) -->
+    <path android:fillColor="#80FF20" android:pathData="M39,39h6v6h-6zM47,39h6v6h-6z" />
+    <path android:fillColor="#A9CFE3" android:pathData="M55,39h6v6h-6z" />
+    <path android:fillColor="#FFD24C" android:pathData="M63,39h6v6h-6z" />
+
+    <path android:fillColor="#55FFFF" android:pathData="M39,47h6v6h-6z" />
+    <path android:fillColor="#F2F2F2" android:pathData="M47,47h6v6h-6z" />
+    <path android:fillColor="#55FFFF" android:pathData="M55,47h6v6h-6z" />
+    <path android:fillColor="#E05555" android:pathData="M63,47h6v6h-6z" />
+
+    <path android:fillColor="#FFD24C" android:pathData="M39,55h6v6h-6z" />
+    <path android:fillColor="#55FFFF" android:pathData="M47,55h6v6h-6z" />
+    <path android:fillColor="#F2F2F2" android:pathData="M55,55h6v6h-6z" />
+    <path android:fillColor="#80FF20" android:pathData="M63,55h6v6h-6z" />
+
+    <path android:fillColor="#E05555" android:pathData="M39,63h6v6h-6z" />
+    <path android:fillColor="#FFD24C" android:pathData="M47,63h6v6h-6z" />
+    <path android:fillColor="#80FF20" android:pathData="M55,63h6v6h-6z" />
+    <path android:fillColor="#55FFFF" android:pathData="M63,63h6v6h-6z" />
+
+    <!-- power LED -->
+    <path android:fillColor="#80FF20" android:pathData="M72,32h3v3h-3z" />
+</vector>

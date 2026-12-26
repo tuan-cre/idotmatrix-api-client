@@ -48,13 +48,20 @@ class PanelPreviewView(context: Context) : View(context) {
         val h = height
         if (w <= 0 || h <= 0) return
 
-        // stone frame
-        frameDrawable.bounds = Rect(0, 0, w, h)
+        // Always draw the panel as a centered square (the displays have square pixel
+        // matrices; 24x48 is the only exception and still fits inside this frame).
+        val side = min(w, h)
+        val frameLeft = (w - side) / 2
+        val frameTop = (h - side) / 2
+        frameDrawable.bounds = Rect(frameLeft, frameTop, frameLeft + side, frameTop + side)
         frameDrawable.draw(canvas)
 
         val unit = PixelTheme.dp(context, 2).coerceAtLeast(2)
         val inset = unit * 3
-        val inner = Rect(inset, inset, w - inset, h - inset)
+        val inner = Rect(
+            frameLeft + inset, frameTop + inset,
+            frameLeft + side - inset, frameTop + side - inset,
+        )
         if (inner.width() <= 0 || inner.height() <= 0) return
 
         // black matrix well
@@ -62,8 +69,7 @@ class PanelPreviewView(context: Context) : View(context) {
         canvas.drawRect(inner, fillPaint)
 
         val source = bitmap ?: patternBitmap()
-        // Real bitmaps keep their aspect (fit); the decorative test pattern
-        // stretches to fill the frame.
+        // Real bitmaps keep their aspect (fit); the decorative test pattern fills the well.
         val dst = if (bitmap == null) {
             Rect(inner)
         } else {
@@ -78,29 +84,29 @@ class PanelPreviewView(context: Context) : View(context) {
         canvas.drawBitmap(source, null, dst, paint)
         paint.alpha = 255
 
-        // LED dot grid hints (subtle) when showing the pattern
-        if (bitmap == null) {
-            fillPaint.color = Color.BLACK
-            // (pattern already looks like LEDs; nothing extra needed)
-        }
-
         // upload progress strip across the bottom of the frame
         if (progress >= 0f) {
             val barH = (unit * 2).coerceAtLeast(4)
-            val barTop = h - inset - barH
+            val barTop = frameTop + side - inset - barH
             fillPaint.color = PixelTheme.OUTLINE
-            canvas.drawRect(inset.toFloat(), barTop.toFloat(), (w - inset).toFloat(), (barTop + barH).toFloat(), fillPaint)
+            canvas.drawRect(
+                inner.left.toFloat(), barTop.toFloat(),
+                inner.right.toFloat(), (barTop + barH).toFloat(), fillPaint,
+            )
             fillPaint.color = PixelTheme.GREEN_XP
-            val fillW = ((w - inset * 2) * progress.coerceIn(0f, 1f)).toInt()
+            val fillW = (inner.width() * progress.coerceIn(0f, 1f)).toInt()
             if (fillW > 0) {
-                canvas.drawRect(inset.toFloat(), barTop.toFloat(), (inset + fillW).toFloat(), (barTop + barH).toFloat(), fillPaint)
+                canvas.drawRect(
+                    inner.left.toFloat(), barTop.toFloat(),
+                    (inner.left + fillW).toFloat(), (barTop + barH).toFloat(), fillPaint,
+                )
             }
         }
 
         // connection LED in the top-right corner of the frame
         val ledSize = unit * 2
-        val ledX = w - inset - ledSize - unit
-        val ledY = inset + unit
+        val ledX = inner.right - ledSize - unit
+        val ledY = inner.top + unit
         fillPaint.color = if (connected) PixelTheme.GREEN_XP else PixelTheme.SLOT
         canvas.drawRect(ledX.toFloat(), ledY.toFloat(), (ledX + ledSize).toFloat(), (ledY + ledSize).toFloat(), fillPaint)
         if (connected) {
