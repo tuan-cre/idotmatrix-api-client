@@ -40,7 +40,9 @@ thread.
 - Scrolling text (modes, speed, color modes, 8x16 / 16x32 character cells)
 - Music: device-microphone scenes, single phone-mic rhythm frames, a music
   player (pick a file, play/pause/seek with progress, like the stock Rhythm
-  page) and a live loop that measures the phone microphone every ~60 ms and
+  page), **auto-discovery of all audio on the phone** (MediaStore listing;
+  tap a track to play, the next one follows automatically) and a live loop
+  that measures the phone microphone every ~60 ms and
   forwards the loudness (1-7) to the panel; pressing Play starts the loop
 - My material library: pictures/GIFs picked from the file picker, downloaded
   from the cloud, and drawings saved from the editor are remembered in the
@@ -55,10 +57,16 @@ thread.
   ring duration and buzzer; disabling an alarm
 - Cloud gallery: the vendor's animation list (signed/encrypted API, rate
   limited), shown as a grid of live GIF preview thumbnails as soon as the page
-  loads (downloaded in the background, cached in memory **and on disk** so
-  repeat visits are instant, color-balanced on send), downloaded, balanced per
-  frame, and sent like any GIF
-- Drawing (graffiti): pixel canvas, eraser, grouped per-color sends
+  loads. Opening the Cloud tab **prefetches every category and page in the
+  background** (lists + thumbnails + raw files cached on disk), so switching
+  categories is instant and sending works offline; color-balanced on send
+- Drawing (graffiti): pixel canvas, eraser, grouped per-color sends — **live
+  draw** sends each finished stroke to the panel in real time (like the stock
+  app), and the canvas stores raw colors so the color balancing re-tints it
+- Color balancing applies live: previews, the graffiti canvas and the last
+  picture/GIF/drawing sent to the panel re-render (and re-send) the moment a
+  slider changes — no re-picking needed
+
 
 ## Extra beyond the stock app
 

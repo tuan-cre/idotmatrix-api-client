@@ -39,6 +39,9 @@ object PixelTheme {
     val RED = Color.rgb(207, 68, 68)
     val RED_DARK_FILL = Color.rgb(207, 68, 68)
     val STONE_BTN = Color.argb(190, 255, 255, 255)
+    /** Secondary actions (Cancel/Reset/neutral) — a solid mid blue that reads
+     *  clearly as a button on the translucent glass cards (white label text). */
+    val BTN_SECONDARY = Color.rgb(94, 143, 235)
     val TOOLTIP_FILL = Color.argb(248, 255, 255, 255)
     val TOOLTIP_BORDER = Color.argb(60, 80, 120, 180)
 

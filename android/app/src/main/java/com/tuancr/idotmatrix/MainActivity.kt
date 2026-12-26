@@ -27,6 +27,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.content.ContentUris
 import android.text.TextUtils
 import android.util.LruCache
 import android.view.Gravity
@@ -60,6 +61,8 @@ private data class ActionItem(
     val danger: Boolean = false,
     val action: () -> Unit,
 )
+
+private class MusicHolder(val title: TextView, val sub: TextView)
 
 private class LibraryHolder(
     val imageView: ImageView,
@@ -199,6 +202,9 @@ class MainActivity : Activity() {
     private var cloudAutoTried = false
     private var cloudAdapter: CloudAdapter? = null
     private var cloudThumbGeneration = 0
+    private val cloudListCache = java.util.concurrent.ConcurrentHashMap<String, CloudGallery.Page>()
+    private var cloudPrefetchStarted = false
+    private val cloudPrefetchExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "cloud-prefetch") }
     private val cloudThumbCache = object : LruCache<Long, Bitmap>(48 * 1024) {
         override fun sizeOf(key: Long, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
@@ -210,6 +216,13 @@ class MainActivity : Activity() {
     // ---- rhythm / player / mic ----
     private var rhythmPreview: PanelPreviewView? = null
     private var playerTitleView: TextView? = null
+    private var musicCountLabel: TextView? = null
+    private var musicEmptyText: TextView? = null
+    private var musicListView: ListView? = null
+    private var musicAdapter: MusicAdapter? = null
+    private var deviceTracks: List<DeviceTrack> = emptyList()
+    private var currentTrackIndex = -1
+    private var musicAccessChecked = false
     private var playerSubView: TextView? = null
     private var playerTimeView: TextView? = null
     private var playerSeek: PixelSliderView? = null
@@ -258,6 +271,7 @@ class MainActivity : Activity() {
     private var drawingHost: LinearLayout? = null
     private var drawingView: DrawingView? = null
     private var eraserToggle: PixelToggleRow? = null
+    private var liveDrawToggle: PixelToggleRow? = null
     private val paletteSwatches = mutableListOf<Pair<View, IntArray>>()
 
     // ---- clock & timers ----
@@ -695,6 +709,8 @@ class MainActivity : Activity() {
         mediaPlayer = null
         stopMicRhythm(message = null)
         bgExecutor.shutdownNow()
+        cloudPreviewExecutor.shutdownNow()
+        cloudPrefetchExecutor.shutdownNow()
         ble.shutdown()
         super.onDestroy()
     }
@@ -792,6 +808,7 @@ class MainActivity : Activity() {
                 cloudAutoTried = true
                 fetchCloudPage(1)
             }
+            "tab_3" -> ensureMusicAccess()
             SCREEN_MODEL -> refreshLibrary()
             SCREEN_GRAFFITI -> ensureDrawingSize()
             SCREEN_ALARMS -> alarmSourceLabel?.text = alarmSourceText()
@@ -999,7 +1016,7 @@ class MainActivity : Activity() {
         ).apply { setPadding(0, PixelTheme.dp(this@MainActivity, 4), 0, PixelTheme.dp(this@MainActivity, 2)) })
         val row = horizontalRow(this, 8)
         panel.addView(row)
-        stackedButton(row, this, "Later", fill = PixelTheme.PANEL_DARK, snow = false, weight = 1f) { dismissOverlay() }
+        stackedButton(row, this, "Later", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) { dismissOverlay() }
         stackedButton(row, this, "Download", fill = PixelTheme.GREEN_DARK, weight = 1f) {
             dismissOverlay()
             downloadAndInstallUpdate(info)
@@ -1177,10 +1194,10 @@ class MainActivity : Activity() {
         val panel = dialogPanel(title, message)
         val row = horizontalRow(this, 10)
         panel.addView(row)
-        stackedButton(row, this, "Cancel", fill = PixelTheme.PANEL_DARK, snow = false, weight = 1f) {
+        stackedButton(row, this, "Cancel", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
             dismissOverlay()
         }
-        stackedButton(row, this, confirmText, danger = danger, weight = 1f) {
+        stackedButton(row, this, confirmText, fill = if (danger) PixelTheme.RED_DARK_FILL else PixelTheme.GREEN_DARK, snow = false, weight = 1f) {
             dismissOverlay()
             onConfirm()
         }
@@ -1201,7 +1218,7 @@ class MainActivity : Activity() {
 
     private fun showMessageDialog(title: String, message: String) {
         val panel = dialogPanel(title, message)
-        stackedButton(panel, this, "OK", weight = 1f) { dismissOverlay() }
+        stackedButton(panel, this, "OK", fill = PixelTheme.GREEN_DARK, weight = 1f) { dismissOverlay() }
         showOverlay(panel)
     }
 
@@ -1278,7 +1295,7 @@ class MainActivity : Activity() {
             homeHeroScanButton?.text = scanLabel
             homeHeroScanButton?.visibility = if (connected) View.GONE else View.VISIBLE
             homeDemoButton?.text = if (demo) "Leave demo mode" else "Try demo display (this session)"
-            homeDemoButton?.setStyle(if (demo) PixelTheme.PANEL_DARK else PixelTheme.AQUA_DARK, snow = false)
+            homeDemoButton?.setStyle(if (demo) PixelTheme.BTN_SECONDARY else PixelTheme.AQUA_DARK, snow = false)
             settingsDemoToggle?.checked = demo
             val (lastName, lastAddr) = rememberedDevice()
             homeReconnectButton?.visibility =
@@ -1365,6 +1382,37 @@ class MainActivity : Activity() {
     }
 
     private val previewRefreshRunnable = Runnable { refreshPicturePreviewNow() }
+
+    /** Re-applies the current color balancing to the graffiti canvas. */
+    private fun applyDrawingBalance() {
+        val correction = getCorrection()
+        drawingView?.setBalance { raw ->
+            val c = correction.applyToRgb(Color.red(raw), Color.green(raw), Color.blue(raw))
+            Color.rgb(c[0], c[1], c[2])
+        }
+    }
+
+    /** The last content delivered to the panel; re-sent when the color balancing changes. */
+    private var resendLast: (() -> Unit)? = null
+
+    private val autoResendRunnable = Runnable {
+        val action = resendLast ?: return@Runnable
+        if (ble.isConnected) {
+            setStatus("Applying the new color balancing…")
+            action()
+        }
+    }
+
+    /** Live draw: send the canvas after each finished stroke (when enabled + connected). */
+    private fun maybeAutoSendDrawing() {
+        if (!(liveDrawToggle?.checked ?: true) || !ble.isConnected) return
+        sendDrawing(auto = true)
+    }
+
+    private fun scheduleAutoResend() {
+        mainHandler.removeCallbacks(autoResendRunnable)
+        mainHandler.postDelayed(autoResendRunnable, 450)
+    }
 
     private fun schedulePreviewRefresh() {
         mainHandler.removeCallbacks(previewRefreshRunnable)
@@ -1673,11 +1721,11 @@ class MainActivity : Activity() {
         homeScanButton = stackedButton(connCard, this, "Scan for displays", fill = PixelTheme.GREEN_DARK) {
             toggleScan()
         }
-        homeReconnectButton = stackedButton(connCard, this, "Reconnect", fill = PixelTheme.PANEL_DARK, snow = false) {
+        homeReconnectButton = stackedButton(connCard, this, "Reconnect", fill = PixelTheme.BTN_SECONDARY, snow = false) {
             val addr = rememberedDevice().second
             if (addr.isNullOrBlank()) setStatus("No remembered display yet — scan and connect once.") else tryReconnect(addr)
         }
-        homeDemoButton = stackedButton(connCard, this, "Try demo display (this session)", fill = PixelTheme.PANEL_DARK, snow = false) {
+        homeDemoButton = stackedButton(connCard, this, "Try demo display (this session)", fill = PixelTheme.BTN_SECONDARY, snow = false) {
             setDemoMode(!ble.isDemo, persist = false)
         }
         val well = recessedWell(this).apply {
@@ -1776,7 +1824,7 @@ class MainActivity : Activity() {
         val importRow = horizontalRow(this, 6)
         root.addView(importRow)
         stackedButton(importRow, this, "Add picture", fill = PixelTheme.GREEN_DARK, weight = 1f) { launchImagePicker() }
-        stackedButton(importRow, this, "Add GIF", weight = 1f) { launchGifPicker() }
+        stackedButton(importRow, this, "Add GIF", fill = PixelTheme.GREEN_DARK, weight = 1f) { launchGifPicker() }
 
         val listBox = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -1959,9 +2007,41 @@ class MainActivity : Activity() {
         playerCard.addView(playerTimeView)
         val playerRow = horizontalRow(this, 2).also { playerCard.addView(it) }
         playerPlayButton = stackedButton(playerRow, this, "Play", fill = PixelTheme.GREEN_DARK, weight = 1f) { togglePlayPause() }
-        stackedButton(playerRow, this, "Stop", weight = 1f) { stopPlayer() }
-        stackedButton(playerCard, this, "Choose a music file") { launchAudioPicker() }
+        stackedButton(playerRow, this, "Stop", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { stopPlayer() }
+        stackedButton(playerCard, this, "Choose a music file", fill = PixelTheme.BTN_SECONDARY) { launchAudioPicker() }
         playerCard.addView(pixelLabel(this, "Play starts the live mic rhythm too. Files are kept in Material › Audio."))
+
+        page.addView(sectionHeader(this, "Device music"))
+        val musicCard = pixelCard(this)
+        page.addView(musicCard)
+        musicCountLabel = pixelText(this, "Looking for music…", 12f, PixelTheme.AQUA, bold = true)
+        musicCard.addView(musicCountLabel)
+        musicEmptyText = pixelText(this, "No music found on this phone yet.", 12.5f, PixelTheme.TEXT_DIM).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
+        }
+        musicCard.addView(musicEmptyText)
+        val musicBox = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 240)
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
+        }
+        musicAdapter = MusicAdapter()
+        musicListView = ListView(this).apply {
+            adapter = musicAdapter
+            divider = null
+            dividerHeight = 0
+            selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setOnItemClickListener { _, _, position, _ -> playDeviceTrack(position) }
+        }
+        musicBox.addView(musicListView)
+        musicCard.addView(musicBox)
+        musicCard.addView(pixelLabel(this, "All audio on this phone. Tap a track to play it; the next one follows automatically."))
 
         page.addView(sectionHeader(this, "Live phone mic"))
         val micCard = pixelCard(this)
@@ -2001,7 +2081,7 @@ class MainActivity : Activity() {
         }
         rhythmLevelRow = PixelSliderRow(this, "Phone-mic loudness frame", 1, 7, 4)
         panelMicCard.addView(rhythmLevelRow)
-        stackedButton(panelMicCard, this, "Send one rhythm frame", fill = PixelTheme.PANEL_DARK, snow = false) {
+        stackedButton(panelMicCard, this, "Send one rhythm frame", fill = PixelTheme.BTN_SECONDARY, snow = false) {
             sendCommandUi(Protocol.imageRhythmCommand(rhythmLevelRow?.value ?: 4), "Rhythm frame sent.")
         }
         return scroll
@@ -2078,7 +2158,7 @@ class MainActivity : Activity() {
             sendCommandUi(Protocol.flipCommand(on), if (on) "Flip on." else "Flip off.")
         }
         panelCard.addView(flipToggle)
-        stackedButton(panelCard, this, "Freeze / unfreeze", fill = PixelTheme.PANEL_DARK, snow = false) {
+        stackedButton(panelCard, this, "Freeze / unfreeze", fill = PixelTheme.BTN_SECONDARY, snow = false) {
             sendCommandUi(Protocol.freezeCommand(), "Freeze toggled.")
         }
         stackedButton(panelCard, this, "Reset display…", danger = true) {
@@ -2175,17 +2255,20 @@ class MainActivity : Activity() {
                     saveCorrectionPrefs()
                     updateColorSwatches()
                     schedulePreviewRefresh()
+                    refreshGifPreview()
+                    applyDrawingBalance()
                 },
+                onStop = { scheduleAutoResend() },
             )
             ccRows[key] = row
             colorCard.addView(row)
         }
         val presetRow = horizontalRow(this, 6)
         colorCard.addView(presetRow)
-        stackedButton(presetRow, this, "Neutral", fill = PixelTheme.PANEL_DARK, snow = false, weight = 1f) { setCorrectionValues(100, 100, 100, 100, 100) }
-        stackedButton(presetRow, this, "Warm", weight = 1f) { setCorrectionValues(100, 100, 50, 120, 110) }
-        stackedButton(presetRow, this, "Strong warm", weight = 1f) { setCorrectionValues(110, 95, 30, 140, 115) }
-        stackedButton(presetRow, this, "Cool", fill = PixelTheme.PANEL_DARK, snow = false, weight = 1f) { setCorrectionValues(95, 100, 110, 100, 100) }
+        stackedButton(presetRow, this, "Neutral", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) { setCorrectionValues(100, 100, 100, 100, 100) }
+        stackedButton(presetRow, this, "Warm", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) { setCorrectionValues(100, 100, 50, 120, 110) }
+        stackedButton(presetRow, this, "Strong warm", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) { setCorrectionValues(110, 95, 30, 140, 115) }
+        stackedButton(presetRow, this, "Cool", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) { setCorrectionValues(95, 100, 110, 100, 100) }
         updateColorSwatches()
 
         // connection card
@@ -2225,12 +2308,12 @@ class MainActivity : Activity() {
         }
         diagCard.addView(settingsDiagnosticsText)
         val diagRow = horizontalRow(this, 4).also { diagCard.addView(it) }
-        stackedButton(diagRow, this, "Copy log", weight = 1f) {
+        stackedButton(diagRow, this, "Copy log", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("idotmatrix-log", synchronized(logEntries) { logEntries.joinToString("\n") }))
             setStatus("Diagnostics log copied.")
         }
-        stackedButton(diagRow, this, "Clear log", fill = PixelTheme.PANEL_DARK, snow = false, weight = 1f) {
+        stackedButton(diagRow, this, "Clear log", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
             synchronized(logEntries) { logEntries.clear() }
             settingsDiagnosticsText?.text = "(cleared)"
             setStatus("Diagnostics log cleared.")
@@ -2436,9 +2519,8 @@ class MainActivity : Activity() {
                     chosenRgb[0] = rgb[0]; chosenRgb[1] = rgb[1]; chosenRgb[2] = rgb[2]
                     refreshPaletteSelection()
                     updateColorToolSwatches()
-                    drawingView?.paintColor = Color.rgb(
-                        correctedChosenColor()[0], correctedChosenColor()[1], correctedChosenColor()[2],
-                    )
+                    // Raw color: the canvas balances it live (see DrawingView).
+                    drawingView?.paintColor = Color.rgb(chosenRgb[0], chosenRgb[1], chosenRgb[2])
                 }
             }
             paletteSwatches.add(swatch to rgb)
@@ -2448,9 +2530,11 @@ class MainActivity : Activity() {
 
         eraserToggle = PixelToggleRow(this, "Eraser", false) { on -> drawingView?.erasing = on }
         card.addView(eraserToggle)
+        liveDrawToggle = PixelToggleRow(this, "Live draw — send each finished stroke", true) { }
+        card.addView(liveDrawToggle)
         val buttonRow = horizontalRow(this, 4).also { card.addView(it) }
         stackedButton(buttonRow, this, "Clear canvas", danger = true, weight = 1f) { drawingView?.clearAll() }
-        stackedButton(buttonRow, this, "Save to My Material", weight = 1f) { saveDrawingToLibrary() }
+        stackedButton(buttonRow, this, "Save to My Material", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) { saveDrawingToLibrary() }
         ensureDrawingSize()
         return root
     }
@@ -2473,15 +2557,16 @@ class MainActivity : Activity() {
         val size = currentScreenSize()
         val existing = drawingView
         if (existing != null && existing.gridWidth == size.width && existing.gridHeight == size.height) {
-            val c = correctedChosenColor()
-            existing.paintColor = Color.rgb(c[0], c[1], c[2])
+            existing.paintColor = Color.rgb(chosenRgb[0], chosenRgb[1], chosenRgb[2])
             existing.erasing = eraserToggle?.checked ?: false
+            existing.onStrokeEnd = { maybeAutoSendDrawing() }
+            applyDrawingBalance()
             return
         }
         val view = DrawingView(this, size.width, size.height).apply {
-            val c = correctedChosenColor()
-            paintColor = Color.rgb(c[0], c[1], c[2])
+            paintColor = Color.rgb(chosenRgb[0], chosenRgb[1], chosenRgb[2])
             erasing = eraserToggle?.checked ?: false
+            onStrokeEnd = { maybeAutoSendDrawing() }
             background = PixelBevelDrawable(Color.rgb(22, 37, 62))
             clipToOutline = true
             layoutParams = LinearLayout.LayoutParams(
@@ -2531,10 +2616,10 @@ class MainActivity : Activity() {
             )
         }
         val countdownRow = horizontalRow(this, 2).also { countdownCard.addView(it) }
-        stackedButton(countdownRow, this, "Pause", weight = 1f) {
+        stackedButton(countdownRow, this, "Pause", fill = PixelTheme.AMBER, weight = 1f) {
             sendCommandUi(Protocol.countdownCommand(2, lastCountdownMinutes, lastCountdownSeconds), "Countdown paused.")
         }
-        stackedButton(countdownRow, this, "Resume", weight = 1f) {
+        stackedButton(countdownRow, this, "Resume", fill = PixelTheme.GREEN_DARK, weight = 1f) {
             sendCommandUi(Protocol.countdownCommand(3, lastCountdownMinutes, lastCountdownSeconds), "Countdown resumed.")
         }
         stackedButton(countdownRow, this, "Stop", danger = true, weight = 1f) {
@@ -2545,11 +2630,16 @@ class MainActivity : Activity() {
         page.addView(sectionHeader(this, "Chronograph (stopwatch)"))
         val chronoCard = pixelCard(this)
         page.addView(chronoCard)
-        val chronoModes = listOf(0 to "Reset", 1 to "Start", 2 to "Pause", 3 to "Resume")
+        val chronoModes = listOf(1 to "Start", 2 to "Pause", 3 to "Resume", 0 to "Reset")
         for (pair in chronoModes.chunked(2)) {
             val row = horizontalRow(this, 2).also { chronoCard.addView(it) }
             for ((mode, name) in pair) {
-                stackedButton(row, this, name, weight = 1f) {
+                val fill = when (name) {
+                    "Start", "Resume" -> PixelTheme.GREEN_DARK
+                    "Pause" -> PixelTheme.AMBER
+                    else -> PixelTheme.RED_DARK_FILL
+                }
+                stackedButton(row, this, name, fill = fill, weight = 1f) {
                     sendCommandUi(Protocol.chronographCommand(mode), "Chronograph: ${name.lowercase(Locale.ROOT)}.")
                 }
             }
@@ -2589,8 +2679,7 @@ class MainActivity : Activity() {
                 onChanged = { v ->
                     chosenRgb[index] = v
                     updateColorToolSwatches()
-                    val c = correctedChosenColor()
-                    drawingView?.paintColor = Color.rgb(c[0], c[1], c[2])
+                    drawingView?.paintColor = Color.rgb(chosenRgb[0], chosenRgb[1], chosenRgb[2])
                     refreshPaletteSelection()
                 },
             )
@@ -2826,6 +2915,14 @@ class MainActivity : Activity() {
                     }
                 }
             }
+            REQUEST_MUSIC -> {
+                if (!denied) {
+                    refreshDeviceMusic()
+                } else {
+                    musicCountLabel?.text = "No access"
+                    setStatus("Music permission denied — allow it to list your phone's audio.")
+                }
+            }
             REQUEST_MIC -> {
                 if (denied) {
                     pendingMicStart = false
@@ -3013,6 +3110,7 @@ class MainActivity : Activity() {
                                 else -> "Picture upload failed — the display did not confirm it."
                             }
                         )
+                        if (ok) resendLast = { sendPicture() }
                     } catch (e: Exception) {
                         endProgress()
                         setStatus("Picture failed: ${e.message}")
@@ -3058,6 +3156,7 @@ class MainActivity : Activity() {
                                 else -> "GIF upload failed — the display did not confirm it."
                             }
                         )
+                        if (ok) resendLast = { sendGif() }
                     } catch (e: Exception) {
                         endProgress()
                         setStatus("GIF failed: ${e.message}")
@@ -3131,10 +3230,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun sendDrawing() {
+    private fun sendDrawing(auto: Boolean = false) {
         val view = drawingView
         if (view == null) {
-            setStatus("Canvas is not ready yet.")
+            if (!auto) setStatus("Canvas is not ready yet.")
             return
         }
         val byColor = mutableMapOf<Int, MutableList<Pair<Int, Int>>>()
@@ -3149,11 +3248,13 @@ class MainActivity : Activity() {
             byColor.getOrPut(Color.BLACK) { mutableListOf() }.add(x to y)
         }
         if (byColor.isEmpty()) {
-            setStatus("Nothing to send — draw something first (or erase something that was sent).")
+            if (!auto) setStatus("Nothing to send — draw something first (or erase something that was sent).")
             return
         }
-        if (!requireConnected()) return
-        beginProgress("Sending drawing")
+        if (auto) {
+            if (!ble.isConnected) return
+        } else if (!requireConnected()) return
+        if (!auto) beginProgress("Sending drawing")
         ble.io {
             try {
                 var ok = true
@@ -3175,6 +3276,7 @@ class MainActivity : Activity() {
                 if (ok) runOnUiThread { drawingView?.erasedCells?.clear() }
                 endProgress()
                 setStatus(if (ok) "Drawing sent." else "Drawing sent with problems — see the status above.")
+                if (ok) resendLast = { sendDrawing() }
             } catch (e: Exception) {
                 endProgress()
                 setStatus("Drawing failed: ${e.message}")
@@ -3288,6 +3390,18 @@ class MainActivity : Activity() {
         }
         val category = CloudGallery.CATEGORIES.getOrNull(cloudCategoryPos)?.first ?: return
         val sz = currentScreenSize()
+        // Cached page (from an earlier visit or the background prefetch): instant.
+        cloudListCache[cloudListKey(category, pageToFetch, sz.width, sz.height)]?.let { cached ->
+            cloudItems = cached.items
+            cloudPageNumber = cached.page
+            cloudTotalPages = cached.totalPages
+            cloudPageLabel?.text = "${cached.page}/${cached.totalPages} · ${cached.totalCount}"
+            cloudAdapter?.notifyDataSetChanged()
+            cloudGridView?.setSelection(0)
+            loadCloudThumbnails(cached.items)
+            maybeStartCloudPrefetch()
+            return
+        }
         cloudFetching = true
         cloudPageLabel?.text = "Fetching…"
         beginProgress("Fetching cloud gallery…", cancellable = false)
@@ -3297,6 +3411,7 @@ class MainActivity : Activity() {
                 cloudItems = result.items
                 cloudPageNumber = result.page
                 cloudTotalPages = result.totalPages
+                cloudListCache[cloudListKey(category, pageToFetch, sz.width, sz.height)] = result
                 runOnUiThread {
                     cloudPageLabel?.text = "${result.page}/${result.totalPages} · ${result.totalCount}"
                     cloudAdapter?.notifyDataSetChanged()
@@ -3304,6 +3419,7 @@ class MainActivity : Activity() {
                     cloudFetching = false
                     endProgress()
                     if (result.items.isNotEmpty()) loadCloudThumbnails(result.items)
+                    maybeStartCloudPrefetch()
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -3360,6 +3476,88 @@ class MainActivity : Activity() {
         return File(dir, "$fileId.png")
     }
 
+    /** Vendor file bytes cached on disk so sends work offline/instantly. */
+    private fun cloudRawFile(item: CloudGallery.Item): File {
+        val dir = File(cacheDir, "cloud-raw")
+        if (!dir.exists()) dir.mkdirs()
+        return File(dir, "${item.fileId}.${item.format.ifEmpty { "gif" }}")
+    }
+
+    private fun saveCloudRaw(item: CloudGallery.Item, bytes: ByteArray) {
+        try {
+            cloudRawFile(item).writeBytes(bytes)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun cloudRawBytes(item: CloudGallery.Item): ByteArray? {
+        val file = cloudRawFile(item)
+        if (!file.exists()) return null
+        return try {
+            file.readBytes()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun cloudListKey(category: String, page: Int, w: Int, h: Int) =
+        "$category:$page:${w}x$h"
+
+    /**
+     * Walks every category and page in the background (rate-limited by the
+     * vendor API), caching the lists and each animation's thumbnail + raw file
+     * on disk — so browsing any category later is instant. Runs once per
+     * app session; a fully cached library costs only a few list requests.
+     */
+    private fun maybeStartCloudPrefetch() {
+        if (cloudPrefetchStarted) return
+        cloudPrefetchStarted = true
+        cloudPrefetchExecutor.execute {
+            val sz = currentScreenSize()
+            var consecutiveFailures = 0
+            for ((_, categoryPair) in CloudGallery.CATEGORIES.withIndex()) {
+                if (consecutiveFailures >= 5) return@execute
+                val category = categoryPair.first
+                var page = 1
+                var totalPages = 1
+                while (page <= totalPages && consecutiveFailures < 5) {
+                    val key = cloudListKey(category, page, sz.width, sz.height)
+                    val cached = cloudListCache[key]
+                    val result = cached ?: try {
+                        CloudGallery.listItems(category, sz.width, sz.height, page)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (result == null) {
+                        consecutiveFailures++
+                        page++
+                        continue
+                    }
+                    consecutiveFailures = 0
+                    if (cached == null) cloudListCache[key] = result
+                    totalPages = result.totalPages
+                    for (item in result.items) {
+                        if (cloudThumbFile(item.fileId).exists()) continue
+                        try {
+                            val bytes = cloudRawBytes(item) ?: CloudGallery.download(item)
+                            saveCloudRaw(item, bytes)
+                            val preview = decodeCloudPreview(bytes) ?: continue
+                            cloudThumbCache.put(item.fileId, preview)
+                            try {
+                                java.io.FileOutputStream(cloudThumbFile(item.fileId)).use { out ->
+                                    preview.compress(Bitmap.CompressFormat.PNG, 100, out)
+                                }
+                            } catch (_: Exception) {
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                    page++
+                }
+            }
+        }
+    }
+
     private fun loadCloudThumbFromDisk(fileId: Long): Bitmap? {
         val file = cloudThumbFile(fileId)
         if (!file.exists()) return null
@@ -3383,8 +3581,11 @@ class MainActivity : Activity() {
                 if (generation != cloudThumbGeneration) return@execute
                 try {
                     val cached = cloudRawCache.get(item.fileId)
-                    val bytes = cached ?: CloudGallery.download(item)
-                    if (cached == null) cloudRawCache.put(item.fileId, bytes)
+                    val bytes = cached ?: cloudRawBytes(item) ?: CloudGallery.download(item)
+                    if (cached == null) {
+                        cloudRawCache.put(item.fileId, bytes)
+                        saveCloudRaw(item, bytes)
+                    }
                     val preview = decodeCloudPreview(bytes) ?: continue
                     cloudThumbCache.put(item.fileId, preview)
                     try {
@@ -3419,7 +3620,7 @@ class MainActivity : Activity() {
         beginProgress("Downloading cloud animation #${item.fileId}…")
         bg {
             try {
-                val bytes = cloudRawCache.get(item.fileId) ?: CloudGallery.download(item)
+                val bytes = cloudRawCache.get(item.fileId) ?: cloudRawBytes(item) ?: CloudGallery.download(item)
                 cloudRawCache.put(item.fileId, bytes)
                 try {
                     saveToLibrary(bytes, "cloud-${item.fileId}.${item.format.ifEmpty { "gif" }}")
@@ -3773,16 +3974,120 @@ class MainActivity : Activity() {
         return Triple(title, artist, durationMs)
     }
 
+    private data class DeviceTrack(val uri: Uri, val title: String, val artist: String, val durationMs: Long)
+
+    private fun ensureMusicAccess() {
+        if (deviceTracks.isNotEmpty() || musicAccessChecked) return
+        musicAccessChecked = true
+        val permission = if (Build.VERSION.SDK_INT >= 33) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(permission), REQUEST_MUSIC)
+            return
+        }
+        refreshDeviceMusic()
+    }
+
+    private fun refreshDeviceMusic() {
+        bg {
+            val found = mutableListOf<DeviceTrack>()
+            try {
+                val projection = arrayOf(
+                    MediaStore.Audio.Media._ID,
+                    MediaStore.Audio.Media.TITLE,
+                    MediaStore.Audio.Media.ARTIST,
+                    MediaStore.Audio.Media.DURATION,
+                )
+                contentResolver.query(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    projection,
+                    null,
+                    null,
+                    "${MediaStore.Audio.Media.TITLE} ASC",
+                )?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(0)
+                        val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+                        found.add(
+                            DeviceTrack(
+                                uri,
+                                cursor.getString(1)?.takeIf { it.isNotBlank() } ?: "Track",
+                                cursor.getString(2) ?: "",
+                                cursor.getLong(3),
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            runOnUiThread {
+                deviceTracks = found
+                musicCountLabel?.text = "${found.size} track(s)"
+                musicEmptyText?.visibility = if (found.isEmpty()) View.VISIBLE else View.GONE
+                musicAdapter?.notifyDataSetChanged()
+            }
+        }
+    }
+
+    private fun setupMediaPlayerUri(uri: Uri, title: String, artist: String, durationMs: Long) {
+        try {
+            mediaPlayer?.release()
+            val player = MediaPlayer()
+            player.setDataSource(this, uri)
+            player.prepare()
+            player.setOnCompletionListener {
+                // A queued completion from an already-replaced player must not
+                // overwrite the labels of the newly loaded track.
+                if (mediaPlayer !== player) return@setOnCompletionListener
+                playerPlayButton?.text = "Play"
+                playerSeek?.setValue(playerSeek?.maxValue ?: 0, notify = false)
+                playerTimeView?.text = timeLabel(playerSeek?.maxValue ?: 0, playerSeek?.maxValue ?: 0)
+                autoAdvanceMusic()
+            }
+            mediaPlayer = player
+            val actualDuration = if (durationMs > 0) durationMs else player.duration.toLong()
+            playerTitleView?.text = title
+            playerSubView?.text = artist.ifBlank { title }
+            playerSeek?.maxValue = actualDuration.toInt().coerceAtLeast(0)
+            playerSeek?.setValue(0, notify = false)
+            playerPlayButton?.text = "Play"
+            playerTimeView?.text = timeLabel(0, playerSeek?.maxValue ?: 0)
+            schedulePlayerProgress()
+            setStatus("Loaded: $title.")
+        } catch (e: Exception) {
+            setStatus("Could not play that track: ${e.message}")
+        }
+    }
+
+    private fun playDeviceTrack(index: Int) {
+        val track = deviceTracks.getOrNull(index) ?: return
+        currentTrackIndex = index
+        setupMediaPlayerUri(track.uri, track.title, track.artist, track.durationMs)
+        togglePlayPause()
+    }
+
+    private fun autoAdvanceMusic() {
+        if (currentTrackIndex >= 0 && currentTrackIndex + 1 < deviceTracks.size) {
+            playDeviceTrack(currentTrackIndex + 1)
+        }
+    }
+
     private fun setupMediaPlayer(file: File, title: String, artist: String, durationMs: Long) {
         try {
+            currentTrackIndex = -1
             mediaPlayer?.release()
             val player = MediaPlayer()
             player.setDataSource(file.absolutePath)
             player.prepare()
             player.setOnCompletionListener {
+                if (mediaPlayer !== player) return@setOnCompletionListener
                 playerPlayButton?.text = "Play"
                 playerSeek?.setValue(playerSeek?.maxValue ?: 0, notify = false)
                 playerTimeView?.text = timeLabel(playerSeek?.maxValue ?: 0, playerSeek?.maxValue ?: 0)
+                autoAdvanceMusic()
             }
             mediaPlayer = player
             val actualDuration = if (durationMs > 0) durationMs else player.duration.toLong()
@@ -3993,6 +4298,66 @@ class MainActivity : Activity() {
         }
     }
 
+    private inner class MusicAdapter : BaseAdapter() {
+
+        override fun getCount(): Int = deviceTracks.size
+        override fun getItem(position: Int): Any = deviceTracks[position]
+        override fun getItemId(position: Int): Long = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val track = deviceTracks[position]
+            var holder: MusicHolder
+            val row: LinearLayout
+            if (convertView is LinearLayout && convertView.tag is MusicHolder) {
+                row = convertView
+                holder = convertView.tag as MusicHolder
+            } else {
+                row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = pixelBevelStateList(PixelTheme.PANEL_DARK)
+                    val pad = PixelTheme.dp(this@MainActivity, 10)
+                    setPadding(pad, PixelTheme.dp(this@MainActivity, 7), pad, PixelTheme.dp(this@MainActivity, 7))
+                    layoutParams = AbsListView.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                }
+                val icon = PixelIconView(this@MainActivity).apply {
+                    icon = "music"
+                    tint = PixelTheme.ACCENT
+                    layoutParams = LinearLayout.LayoutParams(
+                        PixelTheme.dp(this@MainActivity, 20), PixelTheme.dp(this@MainActivity, 20)
+                    )
+                }
+                row.addView(icon)
+                val texts = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        leftMargin = PixelTheme.dp(this@MainActivity, 9)
+                    }
+                }
+                val title = pixelText(this@MainActivity, "", 13f, PixelTheme.TEXT, bold = true).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                val sub = pixelText(this@MainActivity, "", 11f, PixelTheme.TEXT_MUTED).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                texts.addView(title)
+                texts.addView(sub)
+                row.addView(texts)
+                holder = MusicHolder(title, sub)
+                row.tag = holder
+            }
+            holder.title.text = track.title
+            val mins = track.durationMs / 60000
+            val secs = (track.durationMs % 60000) / 1000
+            holder.sub.text = "${track.artist.ifBlank { "Unknown artist" }} · ${mins}:${"%02d".format(secs)}"
+            return row
+        }
+    }
+
     private inner class CloudAdapter : BaseAdapter() {
         override fun getCount(): Int = cloudItems.size
         override fun getItem(position: Int): CloudGallery.Item = cloudItems[position]
@@ -4056,8 +4421,18 @@ class MainActivity : Activity() {
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 84)
                 )
-                addView(pixelText(this@MainActivity, "$position", 22f, if (selected) PixelTheme.GOLD else PixelTheme.TEXT, bold = true))
-                addView(pixelText(this@MainActivity, "SLOT", 10f, PixelTheme.TEXT_MUTED, bold = true))
+                addView(pixelText(this@MainActivity, "$position", 22f, if (selected) PixelTheme.GOLD else PixelTheme.TEXT, bold = true).apply {
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                })
+                addView(pixelText(this@MainActivity, "SLOT", 10f, PixelTheme.TEXT_MUTED, bold = true).apply {
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                })
             }
         }
     }
@@ -4167,6 +4542,7 @@ class MainActivity : Activity() {
         private const val REQUEST_BLE_PERMISSIONS = 42
         private const val REQUEST_GIF = 43
         private const val REQUEST_MIC = 44
+        private const val REQUEST_MUSIC = 46
         private const val REQUEST_AUDIO = 45
 
         private const val KIND_AUTO = -1

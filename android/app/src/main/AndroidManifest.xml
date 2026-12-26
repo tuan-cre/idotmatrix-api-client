@@ -24,6 +24,12 @@
     <!-- live phone-microphone rhythm mode (Rhythm tab) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- Device music listing (Rhythm tab): auto-discovers the phone's audio. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+
     <!-- In-app self-update: opens the system installer for a downloaded APK
          (the user still confirms the install in the system dialog). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
