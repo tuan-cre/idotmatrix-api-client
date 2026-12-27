@@ -134,6 +134,7 @@ class MainActivity : Activity() {
     private var userDisconnecting = false
     private var connectedName: String? = null
     private var deviceStatusDetail: String? = null
+    private var deviceInfoSummary: String? = null
     private var pendingScan = false
     private var pendingMicStart = false
     private var homeDisconnectButton: PixelButton? = null
@@ -355,7 +356,8 @@ class MainActivity : Activity() {
         override fun onDevicesFound(devices: List<DisplayDevice>) {
             deviceObjects = devices
             deviceAdapter?.notifyDataSetChanged()
-            homeEmptyText?.visibility = if (devices.isEmpty()) View.VISIBLE else View.GONE
+            homeEmptyText?.visibility = if (devices.isEmpty() && !ble.isConnected) View.VISIBLE else View.GONE
+            homeDeviceList?.visibility = if (devices.isEmpty()) View.GONE else View.VISIBLE
             if (devices.isNotEmpty()) {
                 setStatus("Found ${devices.size} display(s) — tap yours to connect.")
             }
@@ -366,7 +368,9 @@ class MainActivity : Activity() {
             connectedName = name
             connecting = false
             scanning = false
+            ble.stopScan()
             deviceStatusDetail = "Connected"
+            deviceInfoSummary = null
             if (!ble.isDemo) {
                 prefs.edit()
                     .putString("last_device_address", device.address)
@@ -384,14 +388,14 @@ class MainActivity : Activity() {
                         settingsValues["firmware"]?.text = info.firmwareVersion
                         settingsValues["panel"]?.text = sizeText
                         deviceStatusDetail = if (info.passwordProtected) "Connected (password protected)" else "Connected"
-                        homeDeviceSub?.text = "$sizeText · firmware ${info.firmwareVersion}"
+                        deviceInfoSummary = "$sizeText · firmware ${info.firmwareVersion}"
                         if (panelSizeIndex() == 0 && info.screenSize != null) {
                             settingsPanelSelector?.setValue("Auto — ${info.screenSize}")
                         }
                         setStatus("Connected: $sizeText, firmware ${info.firmwareVersion}")
                     } else {
                         deviceStatusDetail = "Connected (no info reply)"
-                        homeDeviceSub?.text = "Connected · no device info reply"
+                        deviceInfoSummary = "Connected · no device info reply"
                         setStatus("Connected, but the device info did not answer — pick the panel size manually.")
                     }
                     refreshConnectionUi()
@@ -405,8 +409,8 @@ class MainActivity : Activity() {
             connecting = false
             scanning = false
             deviceStatusDetail = null
+            deviceInfoSummary = null
             settingsValues["status"]?.text = "Not connected"
-            homeDeviceSub?.text = "Not connected — scan and tap your display."
             val intentional = userDisconnecting
             userDisconnecting = false
             refreshConnectionUi()
@@ -701,20 +705,17 @@ class MainActivity : Activity() {
         connecting = false
         connectedName = null
         deviceStatusDetail = null
+        deviceInfoSummary = null
         deviceObjects = emptyList()
         deviceAdapter?.notifyDataSetChanged()
         homeEmptyText?.visibility = View.VISIBLE
+        homeDeviceList?.visibility = View.GONE
         lastConnectAddress = null
         lastConnectMs = 0L
         if (!enabled) clearRememberedDemo()
         ble = createDisplayClient(enabled)
         ble.listener = bleListener
         settingsDemoToggle?.checked = enabled
-        homeDeviceSub?.text = if (enabled) {
-            "Demo display — no Bluetooth hardware needed."
-        } else {
-            "Not connected — scan and tap your display."
-        }
         refreshConnectionUi()
         if (enabled) {
             setStatus("Demo display mode on — no Bluetooth display needed.")
@@ -1332,6 +1333,8 @@ class MainActivity : Activity() {
             listOfNotNull(homePreview, rhythmPreview, picPreview, gifPreview).forEach { it.setConnected(connected) }
             val scanLabel = if (scanning) "Stop scan" else "Scan for displays"
             homeScanButton?.text = scanLabel
+            // Scanning while connected is pointless and made the button/state contradictory.
+            homeScanButton?.visibility = if (connected) View.GONE else View.VISIBLE
             settingsDemoToggle?.checked = demo
             homeDisconnectButton?.visibility = if (connected) View.VISIBLE else View.GONE
             val (lastName, lastAddr) = rememberedDevice()
@@ -1343,6 +1346,12 @@ class MainActivity : Activity() {
                 else -> "None saved yet — connect once and it is remembered."
             }
             homeDeviceName?.text = if (connected && connectedName != null) connectedName else "Not connected"
+            homeDeviceSub?.text = when {
+                connected -> deviceInfoSummary ?: if (demo) "Demo display — no Bluetooth hardware needed." else "Connected · reading device info…"
+                busy -> "Connecting…"
+                scanning -> "Scanning for displays…"
+                else -> "Not connected — scan and tap your display."
+            }
             settingsValues["name"]?.text = connectedName ?: "Not connected"
             settingsValues["status"]?.text = deviceStatusDetail
                 ?: if (busy) "Connecting…" else "Not connected"
@@ -1357,6 +1366,7 @@ class MainActivity : Activity() {
         connecting = true
         scanning = false
         deviceStatusDetail = null
+        deviceInfoSummary = null
         setStatus("Connecting to ${ble.deviceNameOf(device)}…")
         refreshConnectionUi()
         ble.connect(device)
@@ -1368,6 +1378,7 @@ class MainActivity : Activity() {
             connecting = true
             val name = ble.deviceNameOf(DemoDisplay.DEVICE)
             deviceStatusDetail = null
+            deviceInfoSummary = null
             setStatus("Reconnecting to $name…")
             refreshConnectionUi()
             ble.connect(DemoDisplay.DEVICE)
@@ -1386,6 +1397,7 @@ class MainActivity : Activity() {
         val device = DisplayDevice(address, name)
         connecting = true
         deviceStatusDetail = null
+        deviceInfoSummary = null
         setStatus("Reconnecting to ${ble.deviceNameOf(device)}…")
         refreshConnectionUi()
         ble.connect(device)
@@ -1400,10 +1412,10 @@ class MainActivity : Activity() {
         connecting = false
         scanning = false
         deviceStatusDetail = null
+        deviceInfoSummary = null
         lastConnectAddress = null
         lastConnectMs = 0L
         settingsValues["status"]?.text = "Not connected"
-        homeDeviceSub?.text = "Not connected — scan and tap your display."
         refreshConnectionUi()
         setStatus("Disconnected from ${name ?: "the display"}.")
     }
@@ -1813,32 +1825,31 @@ class MainActivity : Activity() {
         homeDisconnectButton = stackedButton(actionRow, this, "Disconnect", danger = true, weight = 1f) {
             disconnectFromDevice()
         }.apply { visibility = View.GONE }
-        val well = recessedWell(this).apply {
+        homeEmptyText = pixelText(this, "No displays yet — tap Scan.", 12f, PixelTheme.TEXT_DIM).apply {
+            gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) }
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
         }
-        connCard.addView(well)
-        homeEmptyText = pixelText(this, "No displays yet — tap Scan.", 13f, PixelTheme.TEXT_DIM).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
-            )
-        }
-        well.addView(homeEmptyText)
+        connCard.addView(homeEmptyText)
         deviceAdapter = DeviceAdapter()
         homeDeviceList = ListView(this).apply {
             adapter = deviceAdapter
             divider = null
             dividerHeight = 0
+            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 96)
-            )
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
             setOnItemClickListener { _, _, position, _ ->
                 deviceObjects.getOrNull(position)?.let { connectDevice(it) }
             }
         }
-        well.addView(homeDeviceList)
-        if (deviceObjects.isNotEmpty()) homeEmptyText?.visibility = View.GONE
+        connCard.addView(homeDeviceList)
+        if (deviceObjects.isNotEmpty()) {
+            homeEmptyText?.visibility = View.GONE
+            homeDeviceList?.visibility = View.VISIBLE
+        }
         return scroll
     }
 
