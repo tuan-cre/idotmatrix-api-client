@@ -155,6 +155,10 @@ class MainActivity : Activity() {
 
     private val chosenRgb = intArrayOf(255, 255, 255)
     private var flipped = false
+    private var frozen = false
+    private var freezeButton: PixelButton? = null
+    private var balanceAdvanced: LinearLayout? = null
+    private var balanceAdvancedToggle: PixelButton? = null
     private var lastCountdownMinutes = 0
     private var lastCountdownSeconds = 0
     private var powerOn = false
@@ -1353,7 +1357,7 @@ class MainActivity : Activity() {
             val canReconnect = !connected && !busy && !lastAddr.isNullOrBlank()
             homeReconnectButton?.visibility = if (canReconnect) View.VISIBLE else View.GONE
             settingsRememberedText?.text = when {
-                lastName != null -> "$lastName\n$lastAddr"
+                lastName != null -> "$lastName · $lastAddr"
                 !lastAddr.isNullOrBlank() -> lastAddr
                 else -> "None saved yet — connect once and it is remembered."
             }
@@ -1660,26 +1664,39 @@ class MainActivity : Activity() {
         return Triple(root, page, footerButton)
     }
 
-    private fun settingValueRow(parent: LinearLayout, key: String, label: String, initial: String): TextView {
+    /** Two label/value pairs side by side, keeping the Device card half as tall. */
+    private fun settingValuePair(
+        parent: LinearLayout,
+        left: Pair<String, Pair<String, String>>,
+        right: Pair<String, Pair<String, String>>,
+    ) {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
         }
-        val nameView = pixelText(this, label, 12.5f, PixelTheme.TEXT_MUTED).apply {
-            layoutParams = LinearLayout.LayoutParams(PixelTheme.dp(this@MainActivity, 110), ViewGroup.LayoutParams.WRAP_CONTENT)
+        fun cell(entry: Pair<String, Pair<String, String>>): LinearLayout {
+            val (key, pair) = entry
+            val (label, initial) = pair
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = PixelTheme.dp(this@MainActivity, 6)
+                }
+            }
+            cell.addView(pixelText(this, label, 11f, PixelTheme.TEXT_MUTED))
+            val valueView = pixelText(this, initial, 12.5f, PixelTheme.TEXT, bold = true).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            cell.addView(valueView)
+            settingsValues[key] = valueView
+            return cell
         }
-        val valueView = pixelText(this, initial, 13f, PixelTheme.TEXT, bold = true).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            maxLines = 2
-        }
-        row.addView(nameView)
-        row.addView(valueView)
+        row.addView(cell(left))
+        row.addView(cell(right))
         parent.addView(row)
-        settingsValues[key] = valueView
-        return valueView
     }
 
     private fun refreshChips(chips: List<PixelChip>, selectedIndex: Int) {
@@ -2160,7 +2177,7 @@ class MainActivity : Activity() {
         }
 
         // Scene picker: 5 level animations + 5 FFT spectrum animations (stock-app set).
-        micCard.addView(pixelLabel(this, "Panel scene (what the mic drives):"))
+        micCard.addView(pixelLabel(this, "Panel scene (the playing track or the mic drives it):"))
         rhythmSceneChips.clear()
         val scenes = listOf(
             "Dancer", "Heart", "Bars", "Face", "Lips",
@@ -2250,14 +2267,20 @@ class MainActivity : Activity() {
             applyTheme(on)
         })
 
-        // device info
+        // device info — two values per row to keep this card short
         page.addView(sectionHeader(this, "Device"))
         val deviceCard = pixelCard(this)
         page.addView(deviceCard)
-        settingValueRow(deviceCard, "name", "Display", connectedName ?: "Not connected")
-        settingValueRow(deviceCard, "firmware", "Firmware", ble.deviceInfo?.firmwareVersion ?: "—")
-        settingValueRow(deviceCard, "panel", "Panel size", currentScreenSize().toString())
-        settingValueRow(deviceCard, "status", "Status", deviceStatusDetail ?: "Not connected")
+        settingValuePair(
+            deviceCard,
+            "name" to ("Display" to (connectedName ?: "Not connected")),
+            "status" to ("Status" to (deviceStatusDetail ?: "Not connected")),
+        )
+        settingValuePair(
+            deviceCard,
+            "firmware" to ("Firmware" to (ble.deviceInfo?.firmwareVersion ?: "—")),
+            "panel" to ("Panel" to currentScreenSize().toString()),
+        )
         stackedButton(deviceCard, this, "Sync time & read device info", fill = PixelTheme.GREEN_DARK) {
             if (!requireConnected()) return@stackedButton
             ble.io {
@@ -2279,7 +2302,7 @@ class MainActivity : Activity() {
             }
         }
 
-        // panel controls
+        // panel controls — size selector + flip + one row of two actions
         page.addView(sectionHeader(this, "Panel"))
         val panelCard = pixelCard(this)
         page.addView(panelCard)
@@ -2291,10 +2314,13 @@ class MainActivity : Activity() {
             flipped = on
             sendCommandUi(Protocol.flipCommand(on), if (on) "Flip on." else "Flip off.")
         })
-        stackedButton(panelCard, this, "Freeze / unfreeze", fill = PixelTheme.BTN_SECONDARY, snow = false) {
-            sendCommandUi(Protocol.freezeCommand(), "Freeze toggled.")
+        val panelActions = horizontalRow(this, 4).also { panelCard.addView(it) }
+        freezeButton = stackedButton(panelActions, this, "Freeze", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
+            frozen = !frozen
+            freezeButton?.text = if (frozen) "Unfreeze" else "Freeze"
+            sendCommandUi(Protocol.freezeCommand(), if (frozen) "Frozen." else "Unfrozen.")
         }
-        stackedButton(panelCard, this, "Reset display…", danger = true) {
+        stackedButton(panelActions, this, "Reset…", danger = true, weight = 1f) {
             showConfirmDialog(
                 "Reset display?",
                 "The panel reboots to its defaults. This changes the display for everyone using it.",
@@ -2306,15 +2332,23 @@ class MainActivity : Activity() {
         page.addView(sectionHeader(this, "Connection"))
         val connCard = pixelCard(this)
         page.addView(connCard)
-        settingsRememberedText = pixelText(this, "None saved yet.", 13f, PixelTheme.TEXT).apply {
+        settingsRememberedText = pixelText(this, "None saved yet.", 12f, PixelTheme.TEXT_MUTED).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
         connCard.addView(settingsRememberedText)
-        stackedButton(connCard, this, "Reconnect remembered display", fill = PixelTheme.GREEN_DARK) {
+        val connectActions = horizontalRow(this, 4).also { connCard.addView(it) }
+        stackedButton(connectActions, this, "Reconnect", fill = PixelTheme.GREEN_DARK, weight = 1f) {
             val addr = rememberedDevice().second
             if (addr.isNullOrBlank()) setStatus("No remembered display yet — scan and connect once.") else tryReconnect(addr)
+        }
+        stackedButton(connectActions, this, "Forget", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
+            prefs.edit().remove("last_device_address").remove("last_device_name").apply()
+            settingsRememberedText?.text = "None saved yet — connect once and it is remembered."
+            setStatus("Saved display forgotten.")
         }
         connCard.addView(PixelToggleRow(this, "Auto-reconnect on launch", prefs.getBoolean("auto_reconnect", false)) { on ->
             prefs.edit().putBoolean("auto_reconnect", on).apply()
@@ -2326,29 +2360,10 @@ class MainActivity : Activity() {
         connCard.addView(settingsDemoToggle)
         refreshConnectionUi()
 
-        // color balancing: presets + sliders only
+        // color balancing: presets up front, sliders tucked under "Advanced"
         page.addView(sectionHeader(this, "Color Balancing"))
         val colorCard = pixelCard(this)
         page.addView(colorCard)
-        colorCard.addView(pixelLabel(this, "100 = unchanged. Lower Blue when white looks blue."))
-        for ((key, name) in listOf(
-            "red" to "Red", "green" to "Green", "blue" to "Blue",
-            "saturation" to "Saturation", "contrast" to "Contrast",
-        )) {
-            ccRows[key] = PixelSliderRow(
-                this, name, 0, 200, prefs.getInt("cc_$key", 100), percent = true,
-                onChanged = {
-                    saveCorrectionPrefs()
-                    schedulePreviewRefresh()
-                    refreshGifPreview()
-                    applyDrawingBalance()
-                },
-                onStop = {
-                    prewarmForBalanceChange()
-                    scheduleAutoResend()
-                },
-            ).also { colorCard.addView(it) }
-        }
         val presetRow = horizontalRow(this, 6)
         colorCard.addView(presetRow)
         fun presetButton(label: String, action: () -> Unit) {
@@ -2365,6 +2380,36 @@ class MainActivity : Activity() {
         presetButton("Warm") { setCorrectionValues(100, 100, 50, 120, 110) }
         presetButton("Strong warm") { setCorrectionValues(110, 95, 30, 140, 115) }
         presetButton("Cool") { setCorrectionValues(95, 100, 110, 100, 100) }
+        val balanceAdvanced = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        this.balanceAdvanced = balanceAdvanced
+        colorCard.addView(balanceAdvanced)
+        balanceAdvanced.addView(pixelLabel(this, "100 = unchanged. Lower Blue when white looks blue."))
+        for ((key, name) in listOf(
+            "red" to "Red", "green" to "Green", "blue" to "Blue",
+            "saturation" to "Saturation", "contrast" to "Contrast",
+        )) {
+            ccRows[key] = PixelSliderRow(
+                this, name, 0, 200, prefs.getInt("cc_$key", 100), percent = true,
+                onChanged = {
+                    saveCorrectionPrefs()
+                    schedulePreviewRefresh()
+                    refreshGifPreview()
+                    applyDrawingBalance()
+                },
+                onStop = {
+                    prewarmForBalanceChange()
+                    scheduleAutoResend()
+                },
+            ).also { balanceAdvanced.addView(it) }
+        }
+        balanceAdvancedToggle = stackedButton(colorCard, this, "Advanced ▾", fill = PixelTheme.BTN_SECONDARY, snow = false) {
+            val show = balanceAdvanced.visibility != View.VISIBLE
+            balanceAdvanced.visibility = if (show) View.VISIBLE else View.GONE
+            balanceAdvancedToggle?.text = if (show) "Advanced ▴" else "Advanced ▾"
+        }
 
         // eco mode
         page.addView(sectionHeader(this, "Eco mode"))
