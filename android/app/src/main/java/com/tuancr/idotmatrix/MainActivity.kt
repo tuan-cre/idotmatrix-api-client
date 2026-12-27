@@ -259,6 +259,9 @@ class MainActivity : Activity() {
     private var rhythmUseSpectrum = false
     private var rhythmScene = 0
     private val fftPeak = FloatArray(1)
+    /** While a track plays, the player's own audio drives the rhythm (not the mic). */
+    private var playerVisualizer: PlayerVisualizer? = null
+    @Volatile private var playerRhythmActive = false
 
     // ---- picture editor ----
     private var picPreview: PanelPreviewView? = null
@@ -745,6 +748,7 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
         }
         mediaPlayer = null
+        stopPlayerRhythm()
         stopMicRhythm(message = null)
         bgExecutor.shutdownNow()
         cloudPreviewExecutor.shutdownNow()
@@ -4720,6 +4724,7 @@ class MainActivity : Activity() {
 
     private fun setupMediaPlayerUri(uri: Uri, title: String, artist: String, durationMs: Long) {
         try {
+            stopPlayerRhythm()
             mediaPlayer?.release()
             val player = MediaPlayer()
             player.setDataSource(this, uri)
@@ -4731,6 +4736,7 @@ class MainActivity : Activity() {
                 playerPlayButton?.text = "Play"
                 playerSeek?.setValue(playerSeek?.maxValue ?: 0, notify = false)
                 playerTimeView?.text = timeLabel(playerSeek?.maxValue ?: 0, playerSeek?.maxValue ?: 0)
+                stopPlayerRhythm()
                 autoAdvanceMusic()
             }
             mediaPlayer = player
@@ -4764,6 +4770,7 @@ class MainActivity : Activity() {
     private fun setupMediaPlayer(file: File, title: String, artist: String, durationMs: Long) {
         try {
             currentTrackIndex = -1
+            stopPlayerRhythm()
             mediaPlayer?.release()
             val player = MediaPlayer()
             player.setDataSource(file.absolutePath)
@@ -4773,6 +4780,7 @@ class MainActivity : Activity() {
                 playerPlayButton?.text = "Play"
                 playerSeek?.setValue(playerSeek?.maxValue ?: 0, notify = false)
                 playerTimeView?.text = timeLabel(playerSeek?.maxValue ?: 0, playerSeek?.maxValue ?: 0)
+                stopPlayerRhythm()
                 autoAdvanceMusic()
             }
             mediaPlayer = player
@@ -4800,14 +4808,15 @@ class MainActivity : Activity() {
             if (player.isPlaying) {
                 player.pause()
                 playerPlayButton?.text = "Play"
+                stopPlayerRhythm()
             } else {
                 player.start()
                 playerPlayButton?.text = "Pause"
                 schedulePlayerProgress()
                 if (ble.isConnected) {
-                    startMicRhythm()
+                    startPlayerRhythm(player)
                 } else {
-                    setStatus("Playing. Connect the panel, then start the live mic rhythm to sync it.")
+                    setStatus("Playing. Connect the panel to sync the rhythm to the music.")
                 }
             }
         } catch (e: Exception) {
@@ -4821,6 +4830,7 @@ class MainActivity : Activity() {
             mediaPlayer?.seekTo(0)
         } catch (_: Exception) {
         }
+        stopPlayerRhythm()
         playerPlayButton?.text = "Play"
         playerSeek?.setValue(0, notify = false)
         playerTimeView?.text = timeLabel(0, playerSeek?.maxValue ?: 0)
@@ -4915,6 +4925,8 @@ class MainActivity : Activity() {
                     val currentRecord = micRecord ?: break
                     val readCount = currentRecord.read(buffer, 0, buffer.size)
                     if (readCount <= 0) continue
+                    // While a track plays, the player's own audio drives the rhythm.
+                    if (playerRhythmActive) continue
                     var sumSquares = 0.0
                     for (i in 0 until readCount) {
                         val sample = buffer[i].toDouble() / 32768.0
@@ -4982,6 +4994,58 @@ class MainActivity : Activity() {
         // Note: toggling the row programmatically does not fire its callback, so no loop.
         if (message != null && wasRunning) setStatus(message)
     }
+
+    /** Feeds one band frame (0..12 each) from any source into the preview and the panel. */
+    private fun sendRhythmBands(bands: IntArray) {
+        runOnUiThread {
+            if (rhythmUseSpectrum) spectrumPreview?.update(bands) else updateMicLevelBlocks(
+                (bands.max().coerceAtLeast(0) * 7 / 12).coerceAtLeast(1)
+            )
+        }
+        if (micSendBusy.compareAndSet(false, true)) {
+            ble.io {
+                try {
+                    if (!ble.isConnected) return@io
+                    if (rhythmUseSpectrum) {
+                        ble.sendCommand(Protocol.rhythmWaveCommand(rhythmScene, bands))
+                    } else {
+                        val level = (bands.max().coerceAtLeast(0) * 7 / 12).coerceAtLeast(1)
+                        ble.sendCommand(Protocol.imageRhythmCommand(level, rhythmScene + 1))
+                    }
+                } finally {
+                    micSendBusy.set(false)
+                }
+            }
+        }
+    }
+
+    /** Rhythm from the playing track itself; falls back to the phone mic when unavailable. */
+    private fun startPlayerRhythm(player: MediaPlayer) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            // Same permission the mic needs — reuse its request flow and fall back to it.
+            startMicRhythm()
+            return
+        }
+        playerVisualizer?.stop()
+        val visualizer = PlayerVisualizer(player.audioSessionId) { bands ->
+            if (playerRhythmActive) sendRhythmBands(bands)
+        }
+        if (visualizer.start()) {
+            playerVisualizer = visualizer
+            playerRhythmActive = true
+            spectrumPreview?.clear()
+        } else {
+            // Visualizer unavailable on this device — the mic hears the speakers instead.
+            startMicRhythm()
+        }
+    }
+
+    private fun stopPlayerRhythm() {
+        playerRhythmActive = false
+        playerVisualizer?.stop()
+        playerVisualizer = null
+    }
+
     // ------------------------------------------------------------------ adapters
 
     private inner class DeviceAdapter : BaseAdapter() {

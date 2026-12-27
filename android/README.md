@@ -45,12 +45,13 @@ thread.
 - Music: device-microphone scenes, a music player (pick a file, play/pause/seek
   with progress, like the stock Rhythm page), **auto-discovery of all audio on
   the phone** (MediaStore listing; tap a track to play, the next one follows
-  automatically) and a live loop that measures the phone microphone every ~60 ms
-  and forwards it to the panel — either the loudness for the 5 "level" scenes
-  (dancer, heart, bars, face, lips) or a real 512-point FFT binned into 16
-  frequency bands for the 5 "spectrum" scenes (center bars, row colors, pulsing
-  heart, center spectrum, top+bottom bars), like the stock app's visualizer.
-  The Rhythm tab picks the scene and shows a live spectrum preview
+  automatically) and a live loop that forwards sound to the panel every ~60 ms —
+  **while a track plays it taps the player's own audio session** (so it works
+  with headphones too), otherwise the phone microphone. Either the loudness for
+  the 5 "level" scenes (dancer, heart, bars, face, lips) or 16 FFT frequency
+  bands for the 5 "spectrum" scenes (center bars, row colors, pulsing heart,
+  center spectrum, top+bottom bars), like the stock app's visualizer. The Rhythm
+  tab picks the scene and shows a live spectrum preview
 - My material library: pictures/GIFs picked from the file picker (**multiple
   at once** — every selection lands in the library, the first loads into the
   editor), downloaded from the cloud, and drawings saved from the editor are
