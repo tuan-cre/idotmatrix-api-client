@@ -2001,9 +2001,9 @@ class MainActivity : Activity() {
 
         cloudAdapter = CloudAdapter()
         cloudGridView = GridView(this).apply {
-            numColumns = 2
-            verticalSpacing = PixelTheme.dp(this@MainActivity, 10)
-            horizontalSpacing = PixelTheme.dp(this@MainActivity, 10)
+            numColumns = 3
+            verticalSpacing = PixelTheme.dp(this@MainActivity, 8)
+            horizontalSpacing = PixelTheme.dp(this@MainActivity, 8)
             stretchMode = GridView.STRETCH_COLUMN_WIDTH
             selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
             adapter = cloudAdapter
@@ -3696,7 +3696,7 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ cloud
 
-    private fun fetchCloudPage(pageToFetch: Int) {
+    private fun fetchCloudPage(pageToFetch: Int, afterLoad: ((Int) -> Unit)? = null) {
         if (cloudFetching) {
             setStatus("A cloud fetch is already running…")
             return
@@ -3713,6 +3713,7 @@ class MainActivity : Activity() {
             cloudGridView?.setSelection(0)
             loadCloudThumbnails(cached.items)
             maybeStartCloudPrefetch()
+            afterLoad?.invoke(cached.items.size)
             return
         }
         // Not cached — fetch from vendor (rate-limited). The page label is the
@@ -3733,6 +3734,7 @@ class MainActivity : Activity() {
                     cloudFetching = false
                     if (result.items.isNotEmpty()) loadCloudThumbnails(result.items)
                     maybeStartCloudPrefetch()
+                    afterLoad?.invoke(result.items.size)
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -4066,11 +4068,27 @@ class MainActivity : Activity() {
                 }
                 setOnClickListener { onClick() }
             }
+        val canPrev = cloudViewerIndex > 0 || cloudPageNumber > 1
+        val canNext = cloudViewerIndex < cloudItems.lastIndex || cloudPageNumber < cloudTotalPages
         row.addView(viewerButton("<", PixelTheme.BTN_SECONDARY, 0.55f) {
-            showCloudItemViewer((cloudViewerIndex - 1 + cloudItems.size) % cloudItems.size)
+            if (cloudViewerIndex > 0) {
+                showCloudItemViewer(cloudViewerIndex - 1)
+            } else if (cloudPageNumber > 1) {
+                fetchCloudPage(cloudPageNumber - 1) { count -> if (count > 0) showCloudItemViewer(count - 1) }
+            }
+        }.apply {
+            isEnabled = canPrev
+            alpha = if (canPrev) 1f else 0.4f
         })
         row.addView(viewerButton(">", PixelTheme.BTN_SECONDARY, 0.55f) {
-            showCloudItemViewer((cloudViewerIndex + 1) % cloudItems.size)
+            if (cloudViewerIndex < cloudItems.lastIndex) {
+                showCloudItemViewer(cloudViewerIndex + 1)
+            } else if (cloudPageNumber < cloudTotalPages) {
+                fetchCloudPage(cloudPageNumber + 1) { count -> if (count > 0) showCloudItemViewer(0) }
+            }
+        }.apply {
+            isEnabled = canNext
+            alpha = if (canNext) 1f else 0.4f
         })
         row.addView(viewerButton("Send…", PixelTheme.GREEN_DARK, 1.15f) {
             val current = cloudItems.getOrNull(cloudViewerIndex) ?: return@viewerButton
