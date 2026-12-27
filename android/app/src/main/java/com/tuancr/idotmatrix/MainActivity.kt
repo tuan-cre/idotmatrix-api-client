@@ -130,10 +130,14 @@ class MainActivity : Activity() {
 
     // ---- connection state ----
     private var scanning = false
+    private var connecting = false
+    private var userDisconnecting = false
     private var connectedName: String? = null
+    private var deviceStatusDetail: String? = null
     private var pendingScan = false
     private var pendingMicStart = false
     private var homeDemoButton: PixelButton? = null
+    private var homeDisconnectButton: PixelButton? = null
     private var settingsDemoToggle: PixelToggleRow? = null
 
     // ---- diagnostics ----
@@ -338,9 +342,16 @@ class MainActivity : Activity() {
                     message.contains("Scan failed") || message.contains("Scan could not") ||
                     message.contains("Scan registration") || message.contains("BLE scanning is not") -> {
                     scanning = false
+                    if (!ble.isConnected) connecting = false
                     refreshConnectionUi()
                 }
-                message.startsWith("Connecting to") -> refreshConnectionUi(connecting = true)
+                message.startsWith("Connecting to") || message.startsWith("Reconnecting to") ||
+                    message.startsWith("Retrying connection") || message.startsWith("Connected, discovering") ||
+                    message.contains("Connection failed") -> {
+                    connecting = !message.contains("Connection failed")
+                    scanning = false
+                    refreshConnectionUi()
+                }
             }
             setStatus(message)
         }
@@ -357,6 +368,9 @@ class MainActivity : Activity() {
         override fun onConnected(device: DisplayDevice) {
             val name = ble.deviceNameOf(device)
             connectedName = name
+            connecting = false
+            scanning = false
+            deviceStatusDetail = "Connected"
             if (!ble.isDemo) {
                 prefs.edit()
                     .putString("last_device_address", device.address)
@@ -367,20 +381,20 @@ class MainActivity : Activity() {
             setStatus("Connected to $name${if (ble.isDemo) " (demo)" else ""}. Reading device info…")
             ble.io {
                 val info = ble.requestDeviceInfo()
+                if (!ble.isConnected) return@io
                 runOnUiThread {
                     if (info != null) {
                         val sizeText = info.screenSize?.toString() ?: "type ${info.screenType}"
                         settingsValues["firmware"]?.text = info.firmwareVersion
                         settingsValues["panel"]?.text = sizeText
-                        settingsValues["status"]?.text =
-                            if (info.passwordProtected) "Connected (password protected)" else "Connected"
+                        deviceStatusDetail = if (info.passwordProtected) "Connected (password protected)" else "Connected"
                         homeDeviceSub?.text = "$sizeText · firmware ${info.firmwareVersion}"
                         if (panelSizeIndex() == 0 && info.screenSize != null) {
                             settingsPanelSelector?.setValue("Auto — ${info.screenSize}")
                         }
                         setStatus("Connected: $sizeText, firmware ${info.firmwareVersion}")
                     } else {
-                        settingsValues["status"]?.text = "Connected (no info reply)"
+                        deviceStatusDetail = "Connected (no info reply)"
                         homeDeviceSub?.text = "Connected · no device info reply"
                         setStatus("Connected, but the device info did not answer — pick the panel size manually.")
                     }
@@ -392,11 +406,15 @@ class MainActivity : Activity() {
 
         override fun onDisconnected(reason: String) {
             connectedName = null
+            connecting = false
             scanning = false
+            deviceStatusDetail = null
             settingsValues["status"]?.text = "Not connected"
             homeDeviceSub?.text = "Not connected — scan and tap your display."
+            val intentional = userDisconnecting
+            userDisconnecting = false
             refreshConnectionUi()
-            setStatus(reason)
+            if (!intentional) setStatus(reason)
         }
     }
 
@@ -406,9 +424,9 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
-        window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         prefs = getSharedPreferences("idotmatrix", MODE_PRIVATE)
+        PixelTheme.setDark(prefs.getBoolean("dark_theme", false))
+        applySystemUiTheme()
         loadSlotItems()
         // The panel cannot be queried for its power state; default to on (the
         // panels boot showing content) and remember what the app last set.
@@ -684,7 +702,9 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
         }
         scanning = false
+        connecting = false
         connectedName = null
+        deviceStatusDetail = null
         deviceObjects = emptyList()
         deviceAdapter?.notifyDataSetChanged()
         homeEmptyText?.visibility = View.VISIBLE
@@ -804,6 +824,29 @@ class MainActivity : Activity() {
         contentFrame.addView(view)
         screensBuilt[id] = view
         return view
+    }
+
+    /** Light status/nav icons on the dark theme, dark icons on the light theme. */
+    private fun applySystemUiTheme() {
+        val flags = if (PixelTheme.isDark) 0 else
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        window.decorView.systemUiVisibility = flags
+    }
+
+    /** Applies a theme change live by rebuilding every cached screen in place. */
+    private fun applyTheme(dark: Boolean) {
+        PixelTheme.setDark(dark)
+        prefs.edit().putBoolean("dark_theme", dark).apply()
+        applySystemUiTheme()
+        headerTitleView?.setTextColor(PixelTheme.TEXT)
+        hotbar?.background = PixelBevelDrawable(PixelTheme.PANEL)
+        updateHotbar()
+        progressContainer?.background = PixelBevelDrawable(PixelTheme.PANEL)
+        progressLabelView?.setTextColor(PixelTheme.ACCENT)
+        screensBuilt.values.forEach { contentFrame.removeView(it) }
+        screensBuilt.clear()
+        displayCurrent()
+        refreshConnectionUi()
     }
 
     private fun updateHotbar() {
@@ -1263,15 +1306,16 @@ class MainActivity : Activity() {
         return c.applyToRgb(chosenRgb[0], chosenRgb[1], chosenRgb[2])
     }
 
-    private fun refreshConnectionUi(connecting: Boolean = false) {
+    private fun refreshConnectionUi(connectingOverride: Boolean? = null) {
         runOnUiThread {
             val connected = ble.isConnected
             val demo = ble.isDemo
+            val busy = connectingOverride ?: connecting
             val dotColor = when {
                 connected && demo -> PixelTheme.ACCENT
                 connected -> PixelTheme.SUCCESS
                 scanning -> PixelTheme.ACCENT
-                connecting -> PixelTheme.AQUA
+                busy -> PixelTheme.AQUA
                 else -> PixelTheme.RED
             }
             pillDotView?.background = GradientDrawable().apply {
@@ -1283,58 +1327,55 @@ class MainActivity : Activity() {
                 connected -> "CONNECTED"
                 scanning && demo -> "DEMO SCAN"
                 scanning -> "SCANNING"
-                connecting && demo -> "DEMO…"
-                connecting -> "CONNECTING"
+                busy && demo -> "DEMO…"
+                busy -> "CONNECTING"
                 else -> "OFFLINE"
             }
-            pillTextView?.setTextColor(
-                when {
-                    connected && demo -> PixelTheme.ACCENT
-                    connected -> PixelTheme.SUCCESS
-                    scanning -> PixelTheme.ACCENT
-                    connecting -> PixelTheme.AQUA
-                    else -> PixelTheme.RED
-                }
-            )
+            pillTextView?.setTextColor(dotColor)
             listOfNotNull(homePreview, rhythmPreview, picPreview, gifPreview).forEach { it.setConnected(connected) }
             val scanLabel = if (scanning) "Stop scan" else "Scan for displays"
             homeScanButton?.text = scanLabel
             homeDemoButton?.text = if (demo) "Leave demo mode" else "Try demo display (this session)"
             homeDemoButton?.setStyle(if (demo) PixelTheme.BTN_SECONDARY else PixelTheme.AQUA_DARK, snow = false)
             settingsDemoToggle?.checked = demo
+            homeDisconnectButton?.visibility = if (connected) View.VISIBLE else View.GONE
             val (lastName, lastAddr) = rememberedDevice()
-            homeReconnectButton?.visibility =
-                if (!connected && !lastAddr.isNullOrBlank()) View.VISIBLE else View.GONE
+            val canReconnect = !connected && !busy && !lastAddr.isNullOrBlank()
+            homeReconnectButton?.visibility = if (canReconnect) View.VISIBLE else View.GONE
             homeReconnectButton?.text = "Reconnect ${lastName ?: lastAddr ?: ""}"
             settingsRememberedText?.text = when {
                 lastName != null -> "$lastName\n$lastAddr"
                 !lastAddr.isNullOrBlank() -> lastAddr
                 else -> "None saved yet — connect once and it is remembered."
             }
-            if (connected && connectedName != null) {
-                homeDeviceName?.text = connectedName
-            } else if (!connected) {
-                homeDeviceName?.text = "Not connected"
-            }
+            homeDeviceName?.text = if (connected && connectedName != null) connectedName else "Not connected"
             settingsValues["name"]?.text = connectedName ?: "Not connected"
-            settingsValues["status"]?.text = if (connected) "Connected" else "Not connected"
+            settingsValues["status"]?.text = deviceStatusDetail
+                ?: if (busy) "Connecting…" else "Not connected"
         }
     }
 
     private fun connectDevice(device: DisplayDevice) {
         val now = System.currentTimeMillis()
-        if (device.address == lastConnectAddress && now - lastConnectMs < 3000) return
+        if (device.address == lastConnectAddress && now - lastConnectMs < 3000 && connecting) return
         lastConnectAddress = device.address
         lastConnectMs = now
+        connecting = true
+        scanning = false
+        deviceStatusDetail = null
         setStatus("Connecting to ${ble.deviceNameOf(device)}…")
-        refreshConnectionUi(connecting = true)
+        refreshConnectionUi()
         ble.connect(device)
     }
 
     private fun tryReconnect(address: String) {
+        if (ble.isConnected || connecting) return
         if (ble.isDemo) {
-            setStatus("Reconnecting to ${ble.deviceNameOf(DemoDisplay.DEVICE)}…")
-            refreshConnectionUi(connecting = true)
+            connecting = true
+            val name = ble.deviceNameOf(DemoDisplay.DEVICE)
+            deviceStatusDetail = null
+            setStatus("Reconnecting to $name…")
+            refreshConnectionUi()
             ble.connect(DemoDisplay.DEVICE)
             return
         }
@@ -1349,9 +1390,28 @@ class MainActivity : Activity() {
         if (!ensureBlePermissions()) return
         val name = prefs.getString("last_device_name", null)
         val device = DisplayDevice(address, name)
+        connecting = true
+        deviceStatusDetail = null
         setStatus("Reconnecting to ${ble.deviceNameOf(device)}…")
-        refreshConnectionUi(connecting = true)
+        refreshConnectionUi()
         ble.connect(device)
+    }
+
+    /** Explicit user disconnect: clears status and remembered intent so auto-retry never fights it. */
+    private fun disconnectFromDevice() {
+        val name = connectedName
+        userDisconnecting = true
+        ble.disconnect()
+        connectedName = null
+        connecting = false
+        scanning = false
+        deviceStatusDetail = null
+        lastConnectAddress = null
+        lastConnectMs = 0L
+        settingsValues["status"]?.text = "Not connected"
+        homeDeviceSub?.text = "Not connected — scan and tap your display."
+        refreshConnectionUi()
+        setStatus("Disconnected from ${name ?: "the display"}.")
     }
 
     // ------------------------------------------------------------------ background helpers
@@ -1761,10 +1821,13 @@ class MainActivity : Activity() {
         homeScanButton = stackedButton(connCard, this, "Scan for displays", fill = PixelTheme.GREEN_DARK) {
             toggleScan()
         }
-        homeReconnectButton = stackedButton(connCard, this, "Reconnect", fill = PixelTheme.BTN_SECONDARY, snow = false) {
+        homeReconnectButton = stackedButton(connCard, this, "Reconnect", fill = PixelTheme.GREEN_DARK) {
             val addr = rememberedDevice().second
             if (addr.isNullOrBlank()) setStatus("No remembered display yet — scan and connect once.") else tryReconnect(addr)
         }
+        homeDisconnectButton = stackedButton(connCard, this, "Disconnect", danger = true) {
+            disconnectFromDevice()
+        }.apply { visibility = View.GONE }
         homeDemoButton = stackedButton(connCard, this, "Try demo display (this session)", fill = PixelTheme.BTN_SECONDARY, snow = false) {
             setDemoMode(!ble.isDemo, persist = false)
         }
@@ -2129,7 +2192,7 @@ class MainActivity : Activity() {
         settingValueRow(deviceCard, "name", "Display", connectedName ?: "Not connected")
         settingValueRow(deviceCard, "firmware", "Firmware", ble.deviceInfo?.firmwareVersion ?: "—")
         settingValueRow(deviceCard, "panel", "Panel size", currentScreenSize().toString())
-        settingValueRow(deviceCard, "status", "Status", if (ble.isConnected) "Connected" else "Not connected")
+        settingValueRow(deviceCard, "status", "Status", deviceStatusDetail ?: "Not connected")
         stackedButton(deviceCard, this, "Sync time & read device info", fill = PixelTheme.GREEN_DARK) {
             if (!requireConnected()) return@stackedButton
             ble.io {
@@ -2274,10 +2337,20 @@ class MainActivity : Activity() {
         }
         val presetRow = horizontalRow(this, 6)
         colorCard.addView(presetRow)
-        stackedButton(presetRow, this, "Neutral", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) { setCorrectionValues(100, 100, 100, 100, 100) }
-        stackedButton(presetRow, this, "Warm", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) { setCorrectionValues(100, 100, 50, 120, 110) }
-        stackedButton(presetRow, this, "Strong warm", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) { setCorrectionValues(110, 95, 30, 140, 115) }
-        stackedButton(presetRow, this, "Cool", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) { setCorrectionValues(95, 100, 110, 100, 100) }
+        fun presetButton(label: String, action: () -> Unit) {
+            stackedButton(presetRow, this, label, fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f, onClick = action).apply {
+                textSize = PixelTheme.scaledSp(11.5f)
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+                val p = PixelTheme.dp(this@MainActivity, 4)
+                setPadding(p, PixelTheme.dp(this@MainActivity, 2), p, PixelTheme.dp(this@MainActivity, 2))
+                minHeight = PixelTheme.dp(this@MainActivity, 34)
+            }
+        }
+        presetButton("Neutral") { setCorrectionValues(100, 100, 100, 100, 100) }
+        presetButton("Warm") { setCorrectionValues(100, 100, 50, 120, 110) }
+        presetButton("Strong warm") { setCorrectionValues(110, 95, 30, 140, 115) }
+        presetButton("Cool") { setCorrectionValues(95, 100, 110, 100, 100) }
         updateColorSwatches()
 
         // connection card
@@ -2305,6 +2378,14 @@ class MainActivity : Activity() {
         connCard.addView(settingsDemoToggle)
         connCard.addView(pixelLabel(this, "Simulates a 32x32 panel for testing without hardware."))
         refreshConnectionUi()
+
+        // appearance card
+        page.addView(sectionHeader(this, "Appearance"))
+        val appearanceCard = pixelCard(this)
+        page.addView(appearanceCard)
+        appearanceCard.addView(PixelToggleRow(this, "Dark theme", PixelTheme.isDark) { on ->
+            applyTheme(on)
+        })
 
         // cloud cache card
         page.addView(sectionHeader(this, "Cloud cache"))

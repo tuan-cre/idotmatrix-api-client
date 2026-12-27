@@ -314,7 +314,11 @@ class BleClient(private val context: Context) : DisplayClient {
                                     "Move the panel closer, turn it off/on, then tap Connect again."
                             )
                         }
-                        mainHandler.post { listener?.onDisconnected("Disconnected (status $status)") }
+                        mainHandler.post {
+                            listener?.onDisconnected(
+                                if (userDisconnecting) "Disconnected." else "Disconnected (status $status)"
+                            )
+                        }
                     }
                 }
             }

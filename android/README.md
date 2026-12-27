@@ -18,7 +18,10 @@ Since v0.6.0 the UI is a clean light blue/white glass design drawn entirely in
 code (no image assets): a soft sky gradient background, translucent rounded
 glass cards and pills, blue accents and primary buttons, clean line icons,
 a floating glass bottom navigation bar, frosted dialog panels, a rounded dark
-LED preview, and always-visible status + upload progress with Cancel.
+LED preview, and upload progress with Cancel. Settings → Appearance switches
+to a dark purple glass theme live (without reconnecting the display). Home →
+Connection has an explicit Disconnect button alongside Scan / Reconnect, and the
+connection pill tracks connecting, scanning, demo and connected states.
 Sizes and spacing were compacted in v0.7.0, and the app now self-updates from
 its GitHub releases (a banner appears when a newer release exists; Settings →
 Updates checks on demand; the APK is downloaded, checksum-verified, checked
