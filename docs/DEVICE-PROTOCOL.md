@@ -450,8 +450,18 @@ Two different mechanisms exist in the official app.
 2. **Microphone of the phone** (**app**): the app records sound, and about every 60 ms it sends the device the
    loudness as `06 00 00 02 <level 1-7> <variant>` (the "image" scenes), or an array of 28 frequency levels for the
    bar scenes (`VisualizerUtil.getSendWave`). Sent once, `06 00 00 02 <level> 01` just shows a still frame of the animation
-   (**verified**: 1 shows a sitting figure, 2 a frog-like face). `send_image_rythm` sends one such packet. The bar scenes are
-   not implemented, and the library has no method that streams the sound of the computer.
+   (**verified**: 1 shows a sitting figure, 2 a frog-like face). `send_image_rythm` sends one such packet.
+
+   The FFT "bar" scenes are now decoded too, from original-hardware captures published by the
+   [piggei/IDotMatrix-ESP32-Emulator](https://github.com/piggei/IDotMatrix-ESP32-Emulator) (`PROTOCOL.md`, cross-checked
+   against the official app; **third party**, hardware-confirmed on a 64x64 and an ESP32 emulator, not tried by us):
+   each frame is exactly 21 bytes, `21 00 01 02 <mode 0..4> <16 band values, each 0..12>`. The leading `21 00` is a
+   fixed marker of the app — it must not be read as a little-endian length (the frame is 21 bytes, not 33), and BLE
+   ATT writes may split/coalesce frames. The 16 wire bands are averaged into 8 logical bands by the renderer.
+   Level frames: `06 00 00 02 <level> <mode 1..5>` where the renderer clamps the level to 0..12; the 5 level scenes
+   show a dancer, a heart, a pseudo-spectrum with a dotted frame, a face and a face with animated lips. The 5 FFT
+   scenes show symmetric center bars, row-colored bars, a pulsing rainbow heart, a center-line spectrum and bars
+   moving from top and bottom toward the center. The Android app implements both (`Protocol.rhythmWaveCommand`).
 
 Effect styles (looked at on a 64x64): `GRADIENT_HORIZONTAL_RAINBOW` (0) draws smooth horizontal stripes that move down,
 `VERTICAL_RAINBOW` (3) hard vertical stripes (4 pixels wide) that move to the right, `DIAGONAL_RIGHT_RAINBOW` (4) hard stripes without
@@ -520,6 +530,9 @@ we may use to hammer the server. Scripts should pause between requests.
 - [fbnlrz/homeyidotmatrix](https://github.com/fbnlrz/homeyidotmatrix) (`docs/idm.md`, `docs/AE-SERVICE.md`): notes
   from a Homey integration, tested on a 32x32 and written with the help of an AI, so treat them as claims. Source of
   the acknowledgements for other commands, the music sync bytes, the buzzer remark and the OTA findings.
+- [piggei/IDotMatrix-ESP32-Emulator](https://github.com/piggei/IDotMatrix-ESP32-Emulator) (`PROTOCOL.md`): an ESP32
+  emulator of the display, validated against an original 64x64 and HCI captures of the official app. Source of the
+  FFT rhythm frames (`21 00 01 02 ...`, 16 bands) and the 5+5 rhythm scene list.
 - [derkalle4/python3-idotmatrix-library](https://github.com/derkalle4/python3-idotmatrix-library) and
   [8none1/idotmatrix](https://github.com/8none1/idotmatrix): the origin of this library and further notes.
 - The decompiled Android app (`com.tech.idotmatrix`): `ImageAgreement`, `GifAgreement` and `Agreement` contain the

@@ -298,10 +298,33 @@ object Protocol {
         return buildCommand(MICROPHONE_MODE, scene, sensitivity)
     }
 
-    /** One frame of the phone-microphone rhythm animation; [value] is the loudness (app: 1..7). */
-    fun imageRhythmCommand(value: Int): ByteArray {
+    /** One frame of the phone-microphone "level" scenes: `06 00 00 02 <level> <scene>`.
+     *  [value] is the loudness (1..12 on the wire), [scene] picks the animation (1..5:
+     *  dancer, heart, pseudo-spectrum, face, lips). */
+    fun imageRhythmCommand(value: Int, scene: Int = 1): ByteArray {
         require(value in 0..255) { "rhythm value must be 0..255, got $value" }
-        return buildCommand(IMAGE_RHYTHM, value, 1)
+        require(scene in 1..5) { "rhythm scene must be 1..5, got $scene" }
+        return buildCommand(IMAGE_RHYTHM, value, scene)
+    }
+
+    /** One frame of the phone-microphone FFT "spectrum" scenes, exactly 21 bytes:
+     *  `21 00 01 02 <scene> <16 bands>`. The leading `21 00` is a fixed marker of the
+     *  official app (not a length), [scene] is 0..4 (center bars, row colors, pulsing
+     *  heart, center spectrum, top+bottom bars) and each band is clamped to 0..12.
+     *  Source: original-hardware captures in piggei/IDotMatrix-ESP32-Emulator PROTOCOL.md. */
+    fun rhythmWaveCommand(scene: Int, bands: IntArray): ByteArray {
+        require(scene in 0..4) { "spectrum scene must be 0..4, got $scene" }
+        require(bands.size == 16) { "spectrum needs exactly 16 bands, got ${bands.size}" }
+        val out = ByteArray(21)
+        out[0] = 0x21
+        out[1] = 0x00
+        out[2] = 0x01
+        out[3] = 0x02
+        out[4] = scene.toByte()
+        for (i in 0 until 16) {
+            out[5 + i] = bands[i].coerceIn(0, 12).toByte()
+        }
+        return out
     }
 
     fun deleteMaterialsCommand(slots: List<Int>): ByteArray {

@@ -252,6 +252,14 @@ class MainActivity : Activity() {
     @Volatile private var micRunning = false
     private val micSendBusy = AtomicBoolean(false)
 
+    // ---- rhythm scenes (phone mic) ----
+    private val rhythmSceneChips = mutableListOf<PixelChip>()
+    private var spectrumPreview: SpectrumBarsView? = null
+    /** false = level scenes (1..5), true = FFT spectrum scenes (0..4). */
+    private var rhythmUseSpectrum = false
+    private var rhythmScene = 0
+    private val fftPeak = FloatArray(1)
+
     // ---- picture editor ----
     private var picPreview: PanelPreviewView? = null
     private var picInfoText: TextView? = null
@@ -2123,7 +2131,17 @@ class MainActivity : Activity() {
             if (on) startMicRhythm() else stopMicRhythm()
         }
         micCard.addView(micToggleRow)
+
+        // Live preview: spectrum bars for FFT scenes, 7-LED loudness meter for level scenes.
+        spectrumPreview = SpectrumBarsView(this).apply {
+            visibility = if (rhythmUseSpectrum) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 120)
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
+        }
+        micCard.addView(spectrumPreview)
         val meterRow = horizontalRow(this, 6).also { micCard.addView(it) }
+        meterRow.visibility = if (rhythmUseSpectrum) View.GONE else View.VISIBLE
         micLevelBlocks.clear()
         for (i in 0 until 7) {
             val block = View(this).apply {
@@ -2136,6 +2154,38 @@ class MainActivity : Activity() {
             micLevelBlocks.add(block)
             meterRow.addView(block)
         }
+
+        // Scene picker: 5 level animations + 5 FFT spectrum animations (stock-app set).
+        micCard.addView(pixelLabel(this, "Panel scene (what the mic drives):"))
+        rhythmSceneChips.clear()
+        val scenes = listOf(
+            "Dancer", "Heart", "Bars", "Face", "Lips",
+            "Center bars", "Row colors", "Pulse heart", "Spectrum", "Top+bottom",
+        )
+        for ((index, name) in scenes.withIndex()) {
+            val chip = PixelChip(this, name) { }
+            chip.setOnClickListener {
+                rhythmUseSpectrum = index >= 5
+                rhythmScene = if (index >= 5) index - 5 else index
+                refreshRhythmChips()
+                // switch the in-app preview and level meter to match the new scene
+                spectrumPreview?.visibility = if (rhythmUseSpectrum) View.VISIBLE else View.GONE
+                meterRow.visibility = if (rhythmUseSpectrum) View.GONE else View.VISIBLE
+                if (!rhythmUseSpectrum) spectrumPreview?.clear()
+                setStatus("Rhythm scene: $name.")
+            }
+            chip.textSize = PixelTheme.scaledSp(10f)
+            rhythmSceneChips.add(chip)
+            val chipRow = micCard.findViewWithTag<LinearLayout>("scene-row-${index / 5}") ?: run {
+                horizontalRow(this, 2).also {
+                    it.tag = "scene-row-${index / 5}"
+                    micCard.addView(it)
+                }
+            }
+            chipRow.addView(chip)
+        }
+        refreshRhythmChips()
+
         micCard.addView(pixelLabel(this, "Panel's own microphone (reacts to sound by itself):"))
         micSceneRow = PixelSliderRow(this, "Scene", 1, 4, 1)
         micSensRow = PixelSliderRow(this, "Sensitivity", 0, 100, 50, percent = true)
@@ -2148,6 +2198,11 @@ class MainActivity : Activity() {
             )
         }
         return scroll
+    }
+
+    private fun refreshRhythmChips() {
+        val selected = if (rhythmUseSpectrum) rhythmScene + 5 else rhythmScene
+        rhythmSceneChips.forEachIndexed { i, chip -> chip.setChipSelected(i == selected) }
     }
 
     private fun updateMicLevelBlocks(level: Int) {
@@ -4866,6 +4921,22 @@ class MainActivity : Activity() {
                         sumSquares += sample * sample
                     }
                     val rms = sqrt(sumSquares / readCount)
+                    if (rhythmUseSpectrum) {
+                        val bands = Fft.bandLevels(buffer, readCount, fftPeak)
+                        runOnUiThread { if (micRunning) spectrumPreview?.update(bands) }
+                        if (micSendBusy.compareAndSet(false, true)) {
+                            ble.io {
+                                try {
+                                    if (ble.isConnected && micRunning) {
+                                        ble.sendCommand(Protocol.rhythmWaveCommand(rhythmScene, bands))
+                                    }
+                                } finally {
+                                    micSendBusy.set(false)
+                                }
+                            }
+                        }
+                        continue
+                    }
                     val target = (1 + (rms * 22).toInt()).coerceIn(1, 7)
                     level = if (target > level) target else maxOf(1, level - 1)
                     val sendLevel = level
@@ -4877,7 +4948,7 @@ class MainActivity : Activity() {
                         ble.io {
                             try {
                                 if (ble.isConnected && micRunning) {
-                                    ble.sendCommand(Protocol.imageRhythmCommand(sendLevel))
+                                    ble.sendCommand(Protocol.imageRhythmCommand(sendLevel, rhythmScene + 1))
                                 }
                             } finally {
                                 micSendBusy.set(false)
