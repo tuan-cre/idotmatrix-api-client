@@ -18,10 +18,11 @@ Since v0.6.0 the UI is a clean light blue/white glass design drawn entirely in
 code (no image assets): a soft sky gradient background, translucent rounded
 glass cards and pills, blue accents and primary buttons, clean line icons,
 a floating glass bottom navigation bar, frosted dialog panels, a rounded dark
-LED preview, and upload progress with Cancel. Settings → Appearance switches
-to a dark purple glass theme live (without reconnecting the display). Home →
-Connection has an explicit Disconnect button alongside Scan / Reconnect, and the
-connection pill tracks connecting, scanning, demo and connected states.
+LED preview, and upload progress with Cancel. Settings → Display switches to
+a neutral charcoal dark theme live (without reconnecting the display); screen
+brightness also lives there. Home → Connection has a compact Scan / Reconnect /
+Disconnect row, demo mode is a Settings → Connection switch, and the connection
+pill tracks connecting, scanning, demo and connected states.
 Sizes and spacing were compacted in v0.7.0, and the app now self-updates from
 its GitHub releases (a banner appears when a newer release exists; Settings →
 Updates checks on demand; the APK is downloaded, checksum-verified, checked
@@ -112,11 +113,10 @@ thread.
 The app can use a built-in simulated panel instead of Bluetooth hardware — useful on an
 emulator, a spare phone, or for UI work without a panel nearby.
 
-- Enable it with **"Try demo display (this session)"** on Home (only for the current
-  session — it never persists), or persistently with the **"Demo display
-  (no hardware)"** switch under Settings → Connection. The header pill shows `DEMO` and
-  the device is named **iDotMatrix Demo (32x32)**. A fresh install starts disconnected
-  and never auto-connects the demo until you switch it on.
+- Enable it with the **"Demo display (no hardware)"** switch under Settings →
+  Connection. The header pill shows `DEMO` and the device is named
+  **iDotMatrix Demo (32x32)**. A fresh install starts disconnected and never
+  auto-connects the demo until you switch it on.
 - It simulates a 32x32 panel: scans find it after a moment, connecting answers the info
   request with firmware `1.00-demo`, commands are acknowledged, and uploads show chunk
   progress and respect the Cancel button. No Bluetooth permission is needed.
@@ -129,8 +129,8 @@ emulator, a spare phone, or for UI work without a panel nearby.
   ```
 
   `--ez demo false` leaves demo mode again (also works when the app is already running).
-  The launch-extra choice is remembered in the app preferences; the Home button is
-  session-only; leaving demo mode clears the demo device from the reconnect slot.
+  The launch-extra choice is remembered in the app preferences; leaving demo mode
+  clears the demo device from the reconnect slot.
 
 ### Headless emulator live-test helper
 
@@ -148,7 +148,6 @@ tools/livetest.py install
 tools/livetest.py launch --fresh             # fresh app data, demo mode, auto-connected
 tools/livetest.py screenshot home            # prints a PNG path; latest.png is always the last one
 tools/livetest.py ui                         # list visible text/content-desc nodes, bounds and tap centers
-tools/livetest.py tap "Try demo display"     # tap the first matching node (text or content-desc)
 tools/livetest.py type "Hello" && tools/livetest.py tap "Send text"
 tools/livetest.py swipe 360 1000 360 300
 tools/livetest.py media                      # generate + push a sample PNG and animated GIF
