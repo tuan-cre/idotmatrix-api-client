@@ -12,7 +12,10 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -171,6 +174,7 @@ class MainActivity : Activity() {
     private var settingsPanelSelector: PixelSelectorField? = null
     private var settingsRememberedText: TextView? = null
     private var settingsDiagnosticsText: TextView? = null
+    private var settingsCloudCacheText: TextView? = null
     private var ecoGroupView: View? = null
     private var ecoToggleRow: PixelToggleRow? = null
 
@@ -1982,9 +1986,9 @@ class MainActivity : Activity() {
 
         cloudAdapter = CloudAdapter()
         cloudGridView = GridView(this).apply {
-            numColumns = 3
-            verticalSpacing = PixelTheme.dp(this@MainActivity, 8)
-            horizontalSpacing = PixelTheme.dp(this@MainActivity, 8)
+            numColumns = 2
+            verticalSpacing = PixelTheme.dp(this@MainActivity, 10)
+            horizontalSpacing = PixelTheme.dp(this@MainActivity, 10)
             stretchMode = GridView.STRETCH_COLUMN_WIDTH
             selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
             adapter = cloudAdapter
@@ -2365,6 +2369,29 @@ class MainActivity : Activity() {
         connCard.addView(settingsDemoToggle)
         connCard.addView(pixelLabel(this, "Simulates a 32x32 panel for testing without hardware."))
         refreshConnectionUi()
+
+        // cloud cache card
+        page.addView(sectionHeader(this, "Cloud cache"))
+        val cloudCacheCard = pixelCard(this)
+        page.addView(cloudCacheCard)
+        settingsCloudCacheText = pixelBody(this, cloudCacheSummary(), 12f, PixelTheme.TEXT_MUTED).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        cloudCacheCard.addView(settingsCloudCacheText)
+        cloudCacheCard.addView(pixelLabel(this, "Update rebuilds preview grids from cached files; Clear removes all cloud downloads."))
+        val cacheRow = horizontalRow(this, 4).also { cloudCacheCard.addView(it) }
+        stackedButton(cacheRow, this, "Update previews", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
+            updateCloudThumbCache()
+        }
+        stackedButton(cacheRow, this, "Clear cache", danger = true, weight = 1f) {
+            showConfirmDialog(
+                "Clear cloud cache?",
+                "Removes cached preview thumbnails and animation files. The gallery will re-download them from the vendor (rate-limited). Your library and slots are untouched.",
+                "Clear",
+            ) { clearCloudCache() }
+        }
 
         // diagnostics card
         page.addView(sectionHeader(this, "Diagnostics"))
@@ -3786,32 +3813,115 @@ class MainActivity : Activity() {
             }
         }
         val src = frame ?: return null
-        // Target 96px square thumbnail, nearest-neighbor to avoid blurriness
-        val side = maxOf(src.width, src.height)
+        // Square 96px thumbnail, nearest-neighbor to keep pixels crisp; bake a subtle grid
+        // aligned to the animation's real pixel size so previews read as an LED matrix.
+        val cols = src.width
+        val rows = src.height
         val wanted = 96
-        if (side <= wanted) {
-            return src.copy(Bitmap.Config.ARGB_8888, false)
+        val out = Bitmap.createBitmap(wanted, wanted, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val paint = Paint().apply { isFilterBitmap = false }
+        val scale = minOf(wanted.toFloat() / cols, wanted.toFloat() / rows)
+        val drawW = (cols * scale).toInt().coerceAtLeast(1)
+        val drawH = (rows * scale).toInt().coerceAtLeast(1)
+        val left = (wanted - drawW) / 2
+        val top = (wanted - drawH) / 2
+        canvas.drawBitmap(src, null, Rect(left, top, left + drawW, top + drawH), paint)
+        frame.recycle()
+        return addCloudGrid(out, cols, rows, left.toFloat(), top.toFloat(), drawW, drawH)
+    }
+
+    /** Faint grid lines over the cached 96px thumbnail, aligned to the animation's pixel cells. */
+    private fun addCloudGrid(bitmap: Bitmap, cols: Int, rows: Int, left: Float, top: Float, drawW: Int, drawH: Int): Bitmap {
+        val canvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(28, 0, 0, 0)
+            strokeWidth = 1f
         }
-        val scale = wanted.toFloat() / side
-        val scaled = Bitmap.createScaledBitmap(
-            src, (src.width * scale).toInt().coerceAtLeast(1), (src.height * scale).toInt().coerceAtLeast(1), false
-        )
-        if (scaled !== src) src.recycle()
-        // Center-square to exactly 96x96
-        val cropLeft = ((scaled.width - wanted) / 2f).toInt().coerceAtLeast(0)
-        val cropTop = ((scaled.height - wanted) / 2f).toInt().coerceAtLeast(0)
-        val cropped = Bitmap.createBitmap(scaled, cropLeft, cropTop, wanted, wanted)
-        scaled.recycle()
-        return cropped
+        val cell = minOf(drawW.toFloat() / cols, drawH.toFloat() / rows)
+        // Skip lines when cells get too small to distinguish (64x64 -> every other cell).
+        val skip = maxOf(1, (4f / cell).toInt())
+        for (i in skip until cols step skip) {
+            val x = left + i * cell
+            canvas.drawLine(x, top, x, top + drawH, paint)
+        }
+        for (j in skip until rows step skip) {
+            val y = top + j * cell
+            canvas.drawLine(left, y, left + drawW, y, paint)
+        }
+        return bitmap
     }
 
     /** Disk cache for cloud preview thumbnails — survives restarts, so repeat
      *  visits of a category show previews instantly instead of re-downloading
-     *  every animation (the vendor API is rate-limited to ~1 request/second). */
-    private fun cloudThumbFile(fileId: Long): File {
-        val dir = File(cacheDir, "cloud-thumbs")
-        if (!dir.exists()) dir.mkdirs()
-        return File(dir, "$fileId.png")
+     *  every animation (the vendor API is rate-limited to ~1 request/second).
+     *  Versioned directory: previews with the old fixed grid are simply ignored
+     *  and regenerated on the first visit; "Update previews" rebuilds them all. */
+    private fun cloudThumbDir(): File = File(cacheDir, CLOUD_THUMB_DIR).apply { if (!exists()) mkdirs() }
+
+    private fun cloudThumbFile(fileId: Long): File = File(cloudThumbDir(), "$fileId.png")
+
+    private fun cloudCacheSummary(): String {
+        val thumbs = File(cacheDir, CLOUD_THUMB_DIR).listFiles()?.size ?: 0
+        val raw = File(cacheDir, "cloud-raw").listFiles()?.size ?: 0
+        val legacy = File(cacheDir, CLOUD_THUMB_LEGACY_DIR).listFiles()?.size ?: 0
+        return "$thumbs previews · $raw animation files" +
+            if (legacy > 0) " · $legacy outdated previews" else ""
+    }
+
+    private fun refreshCloudCacheSummary() {
+        runOnUiThread { settingsCloudCacheText?.text = cloudCacheSummary() }
+    }
+
+    /** Rebuilds every cached preview with the current grid using the cached vendor bytes — no network needed. */
+    private fun updateCloudThumbCache() {
+        setStatus("Updating cloud previews…")
+        cloudPreviewExecutor.execute {
+            var rebuilt = 0
+            var failed = 0
+            val dir = cloudThumbDir()
+            val rawDir = File(cacheDir, "cloud-raw")
+            for (file in rawDir.listFiles() ?: emptyArray()) {
+                val dot = file.name.lastIndexOf('.')
+                if (dot <= 0) continue
+                val id = file.name.substring(0, dot).toLongOrNull() ?: continue
+                try {
+                    val preview = decodeCloudPreview(file.readBytes())
+                    if (preview == null) {
+                        failed++
+                    } else {
+                        java.io.FileOutputStream(File(dir, "$id.png")).use { out ->
+                            preview.compress(Bitmap.CompressFormat.PNG, 100, out)
+                        }
+                        cloudThumbCache.put(id, preview)
+                        rebuilt++
+                    }
+                } catch (_: Exception) {
+                    failed++
+                }
+            }
+            val legacy = File(cacheDir, CLOUD_THUMB_LEGACY_DIR)
+            if (legacy.exists()) legacy.deleteRecursively()
+            runOnUiThread {
+                settingsCloudCacheText?.text = cloudCacheSummary()
+                cloudAdapter?.notifyDataSetChanged()
+                setStatus("Updated $rebuilt cloud previews${if (failed > 0) ", $failed failed" else ""}.")
+            }
+        }
+    }
+
+    /** Drops all on-disk and in-memory cloud caches; pages and previews re-download on demand. */
+    private fun clearCloudCache() {
+        for (name in listOf(CLOUD_THUMB_DIR, CLOUD_THUMB_LEGACY_DIR, "cloud-raw")) {
+            File(cacheDir, name).deleteRecursively()
+        }
+        cloudThumbCache.evictAll()
+        cloudRawCache.evictAll()
+        cloudListCache.clear()
+        cloudPrefetchStarted = false
+        refreshCloudCacheSummary()
+        cloudAdapter?.notifyDataSetChanged()
+        setStatus("Cloud cache cleared.")
     }
 
     /** Vendor file bytes cached on disk so sends work offline/instantly. */
@@ -4877,14 +4987,14 @@ class MainActivity : Activity() {
             background = PixelBevelDrawable(Color.rgb(22, 37, 62))
             clipToOutline = true
             layoutParams = AbsListView.LayoutParams(
-                PixelTheme.dp(this@MainActivity, 96), PixelTheme.dp(this@MainActivity, 96)
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 160)
             )
         }
         val placeholder = PixelIconView(this@MainActivity).apply {
             icon = "cloud"
             tint = Color.argb(130, 255, 255, 255)
             layoutParams = FrameLayout.LayoutParams(
-                PixelTheme.dp(this@MainActivity, 26), PixelTheme.dp(this@MainActivity, 26), Gravity.CENTER
+                PixelTheme.dp(this@MainActivity, 30), PixelTheme.dp(this@MainActivity, 30), Gravity.CENTER
             )
         }
         tile.addView(placeholder)
@@ -4893,17 +5003,19 @@ class MainActivity : Activity() {
             placeholder.visibility = View.GONE
             val image = ImageView(this@MainActivity).apply {
                 setImageBitmap(thumb)
-                scaleType = ImageView.ScaleType.FIT_CENTER
+                scaleType = ImageView.ScaleType.CENTER_CROP
                 layoutParams = FrameLayout.LayoutParams(
-                    PixelTheme.dp(this@MainActivity, 72), PixelTheme.dp(this@MainActivity, 72),
-                    Gravity.CENTER
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
                 )
             }
             tile.addView(image)
-            tile.clipToOutline = true
-        } else {
-            // No cached thumbnail yet — show placeholder until prefetch fills in
-            tile.clipToOutline = true
+        }
+        // Square tile sized to the column width, with the 96px preview filling it edge-to-edge.
+        tile.post {
+            val size = tile.width
+            if (size > 0 && tile.layoutParams.height != size) {
+                tile.layoutParams = AbsListView.LayoutParams(size, size)
+            }
         }
         tile.contentDescription = "Animation ${item.fileId}, ${item.width}x${item.height}"
         tile.setOnClickListener { showCloudItemViewer(position) }
@@ -5125,6 +5237,9 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        private const val CLOUD_THUMB_DIR = "cloud-thumbs-v2"
+        private const val CLOUD_THUMB_LEGACY_DIR = "cloud-thumbs"
+
         private const val REQUEST_IMAGE = 41
         private const val REQUEST_BLE_PERMISSIONS = 42
         private const val REQUEST_GIF = 43

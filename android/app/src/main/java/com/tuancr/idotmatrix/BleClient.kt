@@ -367,7 +367,6 @@ class BleClient(private val context: Context) : DisplayClient {
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
             negotiatedMtu = mtu
-            postStatus("MTU $mtu, sending packets of up to $blePacketSize bytes")
         }
 
         @Deprecated("Deprecated in API 33, kept for older Android versions")

@@ -72,12 +72,15 @@ thread.
 - Alarms: picture/GIF behind the 24-byte alarm header, weekday repeats,
   ring duration and buzzer; disabling an alarm
 - Cloud gallery: the vendor's animation list (signed/encrypted API, rate
-  limited), shown as a grid of live GIF preview thumbnails as soon as the page
-  loads. Opening the Cloud tab **prefetches every category and page in the
-  background** (lists + thumbnails + raw files cached on disk), so switching
-  categories is instant and sending works offline; color-balanced on send.
-  Tapping an item opens a viewer with the **animation playing**, prev/next
-  through the page, Send (show now / store in a slot) and Save to My Material
+  limited), shown as a 2-column grid of live GIF preview thumbnails as soon as
+  the page loads. Previews fill their tiles and carry a faint pixel grid aligned
+  to the animation's real dimensions; Settings → Cloud cache can rebuild those
+  previews from cached files or clear all cloud downloads. Opening the Cloud tab
+  **prefetches every category and page in the background** (lists + thumbnails +
+  raw files cached on disk), so switching categories is instant and sending
+  works offline; color-balanced on send. Tapping an item opens a viewer with the
+  **animation playing**, prev/next through the page, Send (show now / store in a
+  slot) and Save to My Material
 - Drawing (graffiti): pixel canvas, eraser, grouped per-color sends — **live
   draw** sends each finished stroke to the panel in real time (like the stock
   app), and the canvas stores raw colors so the color balancing re-tints it
