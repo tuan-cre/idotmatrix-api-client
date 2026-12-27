@@ -273,32 +273,6 @@ object PixelIcons {
                 c.line(s, 8f, 9.5f, 16f, 9.5f)
                 c.line(s, 8f, 14.5f, 16f, 14.5f)
             }
-            "shuffle" -> {
-                c.line(s, 3.5f, 6.5f, 7f, 6.5f)
-                c.line(s, 3.5f, 17.5f, 7f, 17.5f)
-                c.poly(s, 16.5f, 4.5f, 20.5f, 6.5f, 16.5f, 8.5f)
-                c.poly(s, 16.5f, 15.5f, 20.5f, 17.5f, 16.5f, 19.5f)
-                c.line(s, 7f, 6.5f, 10f, 6.5f)
-                c.line(s, 10f, 6.5f, 17.5f, 17.5f)
-                c.line(s, 7f, 17.5f, 10f, 17.5f)
-                c.line(s, 10f, 17.5f, 17.5f, 6.5f)
-            }
-            "repeat" -> {
-                val p = Path().apply { addArc(RectF(4f, 5f, 19f, 17f), 180f, 270f) }
-                c.drawPath(p, s)
-                c.poly(s, 16.5f, 2.8f, 20f, 6.3f, 15.5f, 7.5f)
-                val p2 = Path().apply { addArc(RectF(5f, 7f, 20f, 19f), 0f, 270f) }
-                c.drawPath(p2, s)
-                c.poly(s, 7.5f, 16.5f, 4f, 20f, 8.5f, 21f)
-            }
-            "list" -> {
-                c.line(s, 8f, 6.5f, 20.5f, 6.5f)
-                c.line(s, 8f, 12f, 20.5f, 12f)
-                c.line(s, 8f, 17.5f, 20.5f, 17.5f)
-                c.circ(f, 4.5f, 6.5f, 1.2f)
-                c.circ(f, 4.5f, 12f, 1.2f)
-                c.circ(f, 4.5f, 17.5f, 1.2f)
-            }
             else -> {
                 c.circ(s, 12f, 12f, 7.5f)
                 c.circ(f, 12f, 12f, 1.5f)

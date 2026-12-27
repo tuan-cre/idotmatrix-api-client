@@ -240,18 +240,11 @@ class MainActivity : Activity() {
     private var musicAccessChecked = false
     private var playerSubView: TextView? = null
     private var playerTimeView: TextView? = null
-    private var playerElapsedView: TextView? = null
     private var playerSeek: PixelSliderView? = null
-    private var playerPlayIcon: PixelIconView? = null
+    private var playerPlayButton: PixelButton? = null
     private var mediaPlayer: MediaPlayer? = null
     private val playerHandler = Handler(Looper.getMainLooper())
     private var playerProgressRunnable: Runnable? = null
-    private var musicRepeat = false
-    private var musicShuffle = false
-    private val rhythmSpectrums = mutableListOf<RhythmSpectrumView>()
-    private var rhythmPhase = 0f
-    private var rhythmTickRunnable: Runnable? = null
-    private var rhythmMicLevel = 3
     private var micToggleRow: PixelToggleRow? = null
     private val micLevelBlocks = mutableListOf<View>()
     private var micSceneRow: PixelSliderRow? = null
@@ -418,9 +411,9 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
+        window.decorView.systemUiVisibility =
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         prefs = getSharedPreferences("idotmatrix", MODE_PRIVATE)
-        PixelTheme.setDark(prefs.getBoolean("dark_theme", false))
-        applySystemUiTheme()
         loadSlotItems()
         // The panel cannot be queried for its power state; default to on (the
         // panels boot showing content) and remember what the app last set.
@@ -727,7 +720,6 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         playerHandler.removeCallbacksAndMessages(null)
-        rhythmTickRunnable?.let { playerHandler.removeCallbacks(it) }
         try {
             mediaPlayer?.release()
         } catch (_: Exception) {
@@ -817,29 +809,6 @@ class MainActivity : Activity() {
         contentFrame.addView(view)
         screensBuilt[id] = view
         return view
-    }
-
-    /** Light status/nav icons on the dark theme, dark icons on the light theme. */
-    private fun applySystemUiTheme() {
-        val flags = if (PixelTheme.isDark) 0 else
-            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-        window.decorView.systemUiVisibility = flags
-    }
-
-    /** Applies a theme change live by rebuilding every cached screen in place. */
-    private fun applyTheme(dark: Boolean) {
-        PixelTheme.setDark(dark)
-        prefs.edit().putBoolean("dark_theme", dark).apply()
-        applySystemUiTheme()
-        headerTitleView?.setTextColor(PixelTheme.TEXT)
-        hotbar?.background = PixelBevelDrawable(PixelTheme.PANEL)
-        updateHotbar()
-        progressContainer?.background = PixelBevelDrawable(PixelTheme.PANEL)
-        progressLabelView?.setTextColor(PixelTheme.ACCENT)
-        screensBuilt.values.forEach { contentFrame.removeView(it) }
-        screensBuilt.clear()
-        displayCurrent()
-        refreshConnectionUi()
     }
 
     private fun updateHotbar() {
@@ -2022,160 +1991,58 @@ class MainActivity : Activity() {
 
     private fun buildRhythm(): View {
         val (scroll, page) = scrollPage()
-        rhythmPreview = null
-        rhythmSpectrums.clear()
 
-        // Stock-style dark purple player hero
-        val hero = LinearLayout(this).apply {
+        val previewCard = pixelCard(this, snow = true)
+        page.addView(previewCard)
+        previewCard.addView(pixelText(this, "Panel preview", 11f, PixelTheme.ACCENT, bold = true))
+        rhythmPreview = PanelPreviewView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 150)
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
+        }
+        previewCard.addView(rhythmPreview)
+
+        page.addView(sectionHeader(this, "Music player"))
+        val playerCard = pixelCard(this)
+        page.addView(playerCard)
+        val infoRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val noteSlot = FrameLayout(this).apply {
+            background = PixelBevelDrawable(PixelTheme.SLOT, recessed = true)
+            layoutParams = LinearLayout.LayoutParams(
+                PixelTheme.dp(this@MainActivity, 48), PixelTheme.dp(this@MainActivity, 48)
+            )
+        }
+        val noteIcon = PixelIconView(this).apply {
+            icon = "music"
+            layoutParams = FrameLayout.LayoutParams(
+                PixelTheme.dp(this@MainActivity, 28), PixelTheme.dp(this@MainActivity, 28), Gravity.CENTER
+            )
+        }
+        noteSlot.addView(noteIcon)
+        infoRow.addView(noteSlot)
+        val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.rgb(20, 14, 42), Color.rgb(38, 20, 66), Color.rgb(18, 14, 38)),
-            )
-            setPadding(
-                PixelTheme.dp(this@MainActivity, 16), PixelTheme.dp(this@MainActivity, 8),
-                PixelTheme.dp(this@MainActivity, 16), PixelTheme.dp(this@MainActivity, 14),
-            )
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        page.addView(hero)
-
-        val topRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        topRow.addView(pixelText(this, "Rhythm", 14f, Color.rgb(228, 220, 250), bold = true).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        topRow.addView(pixelIconButton(this, "mic", "Toggle live phone mic rhythm", sizeDp = 36) {
-            if (micRunning) stopMicRhythm() else startMicRhythm()
-        })
-        hero.addView(topRow)
-
-        hero.addView(pixelText(this, "No track chosen", 20f, Color.WHITE, bold = true).apply {
-            gravity = Gravity.CENTER
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            playerTitleView = this
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 18) }
-        })
-        hero.addView(pixelText(this, "Choose a music file to play it on this phone.", 13f, Color.argb(175, 168, 190, 225)).apply {
-            gravity = Gravity.CENTER
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            playerSubView = this
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) }
-        })
-
-        // Three-panel spectrum carousel: center large, sides peeking in from the edges.
-        val sideW = PixelTheme.dp(this, 82)
-        val centerW = (resources.displayMetrics.widthPixels
-            - 2 * PixelTheme.dp(this, 16) - 2 * sideW - 2 * PixelTheme.dp(this, 4))
-            .coerceAtLeast(PixelTheme.dp(this, 170))
-        val carousel = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            clipChildren = false
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, centerW
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 16) }
-        }
-        fun spectrum(w: Int, h: Int, variant: Int): RhythmSpectrumView =
-            RhythmSpectrumView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(w, h)
-                rhythmSpectrums.add(this)
-            }
-        carousel.addView(spectrum(sideW, (centerW * 0.78f).toInt(), 1))
-        carousel.addView(spectrum(centerW, centerW, 0).apply {
-            layoutParams = LinearLayout.LayoutParams(centerW, centerW).apply {
-                leftMargin = PixelTheme.dp(this@MainActivity, 4)
-                rightMargin = PixelTheme.dp(this@MainActivity, 4)
-            }
-        })
-        carousel.addView(spectrum(sideW, (centerW * 0.78f).toInt(), 2))
-        hero.addView(carousel)
-
-        // Transport controls: five circular buttons on one consistent row.
-        fun circleButton(icon: String, desc: String, sizeDp: Int, onClick: () -> Unit): FrameLayout {
-            val size = PixelTheme.dp(this, sizeDp)
-            return FrameLayout(this).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.rgb(116, 70, 208))
-                    setStroke(PixelTheme.dp(this@MainActivity, 1), Color.rgb(170, 138, 240))
-                }
-                contentDescription = desc
-                layoutParams = LinearLayout.LayoutParams(size, size)
-                addView(PixelIconView(this@MainActivity).apply {
-                    this.icon = icon
-                    tint = Color.WHITE
-                    layoutParams = FrameLayout.LayoutParams(
-                        PixelTheme.dp(this@MainActivity, sizeDp / 2),
-                        PixelTheme.dp(this@MainActivity, sizeDp / 2), Gravity.CENTER
-                    )
-                })
-                setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = PixelTheme.dp(this@MainActivity, 10)
             }
         }
-        val transport = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 18) }
-        }
-        fun transportButton(icon: String, desc: String, sizeDp: Int, onClick: () -> Unit): FrameLayout =
-            circleButton(icon, desc, sizeDp, onClick).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    PixelTheme.dp(this@MainActivity, sizeDp), PixelTheme.dp(this@MainActivity, sizeDp)
-                ).apply { leftMargin = PixelTheme.dp(this@MainActivity, 6); rightMargin = PixelTheme.dp(this@MainActivity, 6) }
-            }
-        transport.addView(transportButton("shuffle", "Shuffle tracks", 46) {
-            musicShuffle = !musicShuffle
-            setStatus(if (musicShuffle) "Shuffle on." else "Shuffle off.")
-        })
-        transport.addView(transportButton("chevron_left", "Previous track", 46) { prevDeviceTrack() })
-        transport.addView(circleButton("play", "Play", 66) {
-            togglePlayPause()
-        }.apply {
-            playerPlayIcon = getChildAt(0) as? PixelIconView
-            layoutParams = LinearLayout.LayoutParams(
-                PixelTheme.dp(this@MainActivity, 66), PixelTheme.dp(this@MainActivity, 66)
-            ).apply { leftMargin = PixelTheme.dp(this@MainActivity, 6); rightMargin = PixelTheme.dp(this@MainActivity, 6) }
-        })
-        transport.addView(transportButton("chevron_right", "Next track", 46) { nextDeviceTrack() })
-        transport.addView(transportButton("list", "Playlist", 46) { showPlaylist() })
-        hero.addView(transport)
+        playerTitleView = pixelText(this, "No track chosen", 15f, PixelTheme.TEXT, bold = true).apply { maxLines = 2 }
+        playerSubView = pixelText(this, "Choose a music file to play it on this phone.", 12f, PixelTheme.TEXT_MUTED)
+        texts.addView(playerTitleView)
+        texts.addView(playerSubView)
+        infoRow.addView(texts)
+        playerCard.addView(infoRow)
 
-        // Seek bar with elapsed / total time on either side.
-        val seekRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 18) }
-        }
-        playerElapsedView = pixelText(this, "0:00", 11f, Color.argb(190, 185, 180, 220)).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        seekRow.addView(playerElapsedView)
         playerSeek = PixelSliderView(this).apply {
             minValue = 0
             maxValue = 0
             layoutParams = LinearLayout.LayoutParams(
-                0, PixelTheme.dp(this@MainActivity, 28), 1f
-            ).apply { leftMargin = PixelTheme.dp(this@MainActivity, 8); rightMargin = PixelTheme.dp(this@MainActivity, 8) }
-            onChanged = { v -> setPlayerTime(v, maxValue) }
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 36)
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) }
+            onChanged = { v -> playerTimeView?.text = timeLabel(v, maxValue) }
             onStop = { v ->
                 try {
                     mediaPlayer?.seekTo(v)
@@ -2183,17 +2050,19 @@ class MainActivity : Activity() {
                 }
             }
         }
-        seekRow.addView(playerSeek)
-        playerTimeView = pixelText(this, "0:00", 11f, Color.argb(190, 185, 180, 220)).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        playerCard.addView(playerSeek)
+        playerTimeView = pixelText(this, "00:00 / 00:00", 12f, PixelTheme.AQUA, bold = true).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
-        seekRow.addView(playerTimeView)
-        hero.addView(seekRow)
-        startRhythmSpectrumTick()
-
-        // Extra controls below the player hero
-        stackedButton(page, this, "Choose a music file", fill = PixelTheme.BTN_SECONDARY) { launchAudioPicker() }
-        page.addView(pixelLabel(this, "Play starts the live mic rhythm too. Files are kept in Material › Audio."))
+        playerCard.addView(playerTimeView)
+        val playerRow = horizontalRow(this, 2).also { playerCard.addView(it) }
+        playerPlayButton = stackedButton(playerRow, this, "Play", fill = PixelTheme.GREEN_DARK, weight = 1f) { togglePlayPause() }
+        stackedButton(playerRow, this, "Stop", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { stopPlayer() }
+        stackedButton(playerCard, this, "Choose a music file", fill = PixelTheme.BTN_SECONDARY) { launchAudioPicker() }
+        playerCard.addView(pixelLabel(this, "Play starts the live mic rhythm too. Files are kept in Material › Audio."))
 
         page.addView(sectionHeader(this, "Device music"))
         val musicCard = pixelCard(this)
@@ -2272,7 +2141,6 @@ class MainActivity : Activity() {
     }
 
     private fun updateMicLevelBlocks(level: Int) {
-        rhythmMicLevel = level
         micLevelBlocks.forEachIndexed { index, block ->
             val on = index < level
             val color = when {
@@ -2484,14 +2352,6 @@ class MainActivity : Activity() {
         connCard.addView(settingsDemoToggle)
         connCard.addView(pixelLabel(this, "Simulates a 32x32 panel for testing without hardware."))
         refreshConnectionUi()
-
-        // appearance card
-        page.addView(sectionHeader(this, "Appearance"))
-        val appearanceCard = pixelCard(this)
-        page.addView(appearanceCard)
-        appearanceCard.addView(PixelToggleRow(this, "Dark theme", PixelTheme.isDark) { on ->
-            applyTheme(on)
-        })
 
         // cloud cache card
         page.addView(sectionHeader(this, "Cloud cache"))
@@ -4818,9 +4678,9 @@ class MainActivity : Activity() {
                 // A queued completion from an already-replaced player must not
                 // overwrite the labels of the newly loaded track.
                 if (mediaPlayer !== player) return@setOnCompletionListener
-                setPlayerPlaying(false)
+                playerPlayButton?.text = "Play"
                 playerSeek?.setValue(playerSeek?.maxValue ?: 0, notify = false)
-                setPlayerTime(playerSeek?.maxValue ?: 0, playerSeek?.maxValue ?: 0)
+                playerTimeView?.text = timeLabel(playerSeek?.maxValue ?: 0, playerSeek?.maxValue ?: 0)
                 autoAdvanceMusic()
             }
             mediaPlayer = player
@@ -4829,8 +4689,8 @@ class MainActivity : Activity() {
             playerSubView?.text = artist.ifBlank { title }
             playerSeek?.maxValue = actualDuration.toInt().coerceAtLeast(0)
             playerSeek?.setValue(0, notify = false)
-            setPlayerPlaying(false)
-            setPlayerTime(0, playerSeek?.maxValue ?: 0)
+            playerPlayButton?.text = "Play"
+            playerTimeView?.text = timeLabel(0, playerSeek?.maxValue ?: 0)
             schedulePlayerProgress()
             setStatus("Loaded: $title.")
         } catch (e: Exception) {
@@ -4846,12 +4706,7 @@ class MainActivity : Activity() {
     }
 
     private fun autoAdvanceMusic() {
-        if (deviceTracks.isEmpty()) return
-        if (musicRepeat && currentTrackIndex >= 0) {
-            playDeviceTrack(currentTrackIndex)
-        } else if (musicShuffle && deviceTracks.size > 1) {
-            playDeviceTrack((0 until deviceTracks.size).filter { it != currentTrackIndex }.random())
-        } else if (currentTrackIndex >= 0 && currentTrackIndex + 1 < deviceTracks.size) {
+        if (currentTrackIndex >= 0 && currentTrackIndex + 1 < deviceTracks.size) {
             playDeviceTrack(currentTrackIndex + 1)
         }
     }
@@ -4865,9 +4720,9 @@ class MainActivity : Activity() {
             player.prepare()
             player.setOnCompletionListener {
                 if (mediaPlayer !== player) return@setOnCompletionListener
-                setPlayerPlaying(false)
+                playerPlayButton?.text = "Play"
                 playerSeek?.setValue(playerSeek?.maxValue ?: 0, notify = false)
-                setPlayerTime(playerSeek?.maxValue ?: 0, playerSeek?.maxValue ?: 0)
+                playerTimeView?.text = timeLabel(playerSeek?.maxValue ?: 0, playerSeek?.maxValue ?: 0)
                 autoAdvanceMusic()
             }
             mediaPlayer = player
@@ -4876,8 +4731,8 @@ class MainActivity : Activity() {
             playerSubView?.text = if (artist.isNotEmpty()) artist else file.name
             playerSeek?.maxValue = actualDuration.toInt().coerceAtLeast(0)
             playerSeek?.setValue(0, notify = false)
-            setPlayerPlaying(false)
-            setPlayerTime(0, playerSeek?.maxValue ?: 0)
+            playerPlayButton?.text = "Play"
+            playerTimeView?.text = timeLabel(0, playerSeek?.maxValue ?: 0)
             schedulePlayerProgress()
             setStatus("Music loaded: $title. Press Play to play it on this phone.")
         } catch (e: Exception) {
@@ -4894,10 +4749,10 @@ class MainActivity : Activity() {
         try {
             if (player.isPlaying) {
                 player.pause()
-                setPlayerPlaying(false)
+                playerPlayButton?.text = "Play"
             } else {
                 player.start()
-                setPlayerPlaying(true)
+                playerPlayButton?.text = "Pause"
                 schedulePlayerProgress()
                 if (ble.isConnected) {
                     startMicRhythm()
@@ -4916,9 +4771,9 @@ class MainActivity : Activity() {
             mediaPlayer?.seekTo(0)
         } catch (_: Exception) {
         }
-        setPlayerPlaying(false)
+        playerPlayButton?.text = "Play"
         playerSeek?.setValue(0, notify = false)
-        setPlayerTime(0, playerSeek?.maxValue ?: 0)
+        playerTimeView?.text = timeLabel(0, playerSeek?.maxValue ?: 0)
         setStatus("Playback stopped. (The live mic rhythm keeps running if started.)")
     }
 
@@ -4931,7 +4786,7 @@ class MainActivity : Activity() {
                     if (playerSeek?.isScrubbing() != true) {
                         playerSeek?.setValue(player.currentPosition, notify = false)
                     }
-                    setPlayerTime(player.currentPosition, player.duration)
+                    playerTimeView?.text = timeLabel(player.currentPosition, player.duration)
                     playerHandler.postDelayed(this, if (player.isPlaying) 250 else 800)
                 } catch (_: Exception) {
                     // player released concurrently (track change / destroy)
@@ -4942,65 +4797,8 @@ class MainActivity : Activity() {
         playerHandler.post(runnable)
     }
 
-    private fun setPlayerTime(positionMs: Int, durationMs: Int) {
-        playerElapsedView?.text = formatTime(positionMs)
-        playerTimeView?.text = formatTime(durationMs)
-    }
-
-    private fun setPlayerPlaying(playing: Boolean) {
-        playerPlayIcon?.icon = if (playing) "pause" else "play"
-        playerPlayIcon?.contentDescription = if (playing) "Pause" else "Play"
-    }
-
-    private fun prevDeviceTrack() {
-        if (deviceTracks.isEmpty()) {
-            setStatus("No device tracks yet — choose a music file or wait for the scan.")
-            return
-        }
-        val next = if (currentTrackIndex <= 0) deviceTracks.lastIndex else currentTrackIndex - 1
-        playDeviceTrack(next)
-    }
-
-    private fun nextDeviceTrack() {
-        if (deviceTracks.isEmpty()) {
-            setStatus("No device tracks yet — choose a music file or wait for the scan.")
-            return
-        }
-        val next = if (musicShuffle && deviceTracks.size > 1) {
-            (currentTrackIndex + 1 + (1 until deviceTracks.size).random()) % deviceTracks.size
-        } else {
-            (currentTrackIndex + 1) % deviceTracks.size
-        }
-        playDeviceTrack(next)
-    }
-
-    private fun showPlaylist() {
-        if (deviceTracks.isEmpty()) {
-            setStatus("No music found on this phone yet.")
-            return
-        }
-        showActionSheet(
-            "Playlist",
-            "${deviceTracks.size} track(s)",
-            deviceTracks.mapIndexed { index, track ->
-                ActionItem("${track.title} — ${track.artist}") { playDeviceTrack(index) }
-            },
-        )
-    }
-
-    private fun startRhythmSpectrumTick() {
-        rhythmTickRunnable?.let { playerHandler.removeCallbacks(it) }
-        val tick = object : Runnable {
-            override fun run() {
-                rhythmPhase += 0.16f
-                val level = if (micRunning || mediaPlayer?.isPlaying == true) rhythmMicLevel else 2
-                rhythmSpectrums.forEach { it.update(level, rhythmPhase) }
-                playerHandler.postDelayed(this, 100)
-            }
-        }
-        rhythmTickRunnable = tick
-        playerHandler.post(tick)
-    }
+    private fun timeLabel(positionMs: Int, durationMs: Int): String =
+        "${formatTime(positionMs)} / ${formatTime(durationMs)}"
 
     private fun formatTime(ms: Int): String {
         val totalSeconds = ms.coerceAtLeast(0) / 1000

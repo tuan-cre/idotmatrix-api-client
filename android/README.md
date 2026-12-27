@@ -17,14 +17,8 @@ are not set, the debug-signed (installable) APK is published.
 Since v0.6.0 the UI is a clean light blue/white glass design drawn entirely in
 code (no image assets): a soft sky gradient background, translucent rounded
 glass cards and pills, blue accents and primary buttons, clean line icons,
-a floating glass bottom navigation bar, frosted dialog panels and a rounded
-dark LED preview. Settings → Appearance switches to a dark purple glass theme
-(live, without reconnecting the display). Since v0.7.11 the Audio/Rhythm tab
-uses a stock-inspired dark purple player: large track title and artist, a
-three-panel animated pixel spectrum carousel driven by the live phone mic,
-five circular transport buttons (shuffle, previous, play/pause, next,
-playlist), and a seek bar with elapsed/total time; upload progress appears as
-a temporary strip only while a transfer runs.
+a floating glass bottom navigation bar, frosted dialog panels, a rounded dark
+LED preview, and always-visible status + upload progress with Cancel.
 Sizes and spacing were compacted in v0.7.0, and the app now self-updates from
 its GitHub releases (a banner appears when a newer release exists; Settings →
 Updates checks on demand; the APK is downloaded, checksum-verified, checked
