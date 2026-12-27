@@ -21,8 +21,8 @@ android {
         applicationId = "com.tuancr.idotmatrix"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.7.9"
+        versionCode = 19
+        versionName = "0.7.10"
     }
 
     signingConfigs {

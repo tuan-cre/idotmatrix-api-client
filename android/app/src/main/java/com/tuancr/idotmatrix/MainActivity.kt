@@ -3271,7 +3271,7 @@ class MainActivity : Activity() {
         correction: ColorCorrection,
     ): GifConverter.Result {
         val params = listOf(
-            java.util.Arrays.hashCode(src).toLong(), src.size, name ?: "",
+            "v2", java.util.Arrays.hashCode(src).toLong(), src.size, name ?: "",
             "${width}x$height", mode.name, nearest.toString(), correction.toString(),
         ).joinToString("|")
         val key = java.lang.Integer.toHexString(java.util.Arrays.hashCode(params.toByteArray()))
@@ -4495,6 +4495,46 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Disk cache of first-frame thumbnails shared by My Material and Slots. */
+    private val libraryThumbInFlight = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+
+    private fun libraryThumbFile(file: File): File {
+        val dir = File(cacheDir, "library-thumbs").apply { if (!exists()) mkdirs() }
+        val key = Integer.toHexString("${file.absolutePath}|${file.length()}|${file.lastModified()}".hashCode())
+        return File(dir, "$key.png")
+    }
+
+    private fun decodeThumbnailCached(file: File): Bitmap? {
+        thumbCache[file.absolutePath]?.let { return it }
+        val disk = libraryThumbFile(file)
+        if (disk.exists()) {
+            val bmp = try {
+                BitmapFactory.decodeFile(disk.absolutePath)
+            } catch (_: Exception) {
+                null
+            }
+            if (bmp != null) {
+                thumbCache.put(file.absolutePath, bmp)
+                return bmp
+            }
+            disk.delete()
+        }
+        val bmp = decodeThumbnail(file) ?: return null
+        thumbCache.put(file.absolutePath, bmp)
+        try {
+            java.io.FileOutputStream(disk).use { bmp.compress(Bitmap.CompressFormat.PNG, 90, it) }
+            val files = disk.parentFile?.listFiles()?.sortedBy { it.lastModified() } ?: emptyList()
+            var total = files.sumOf { it.length() }
+            for (f in files) {
+                if (total <= 32L * 1024 * 1024) break
+                total -= f.length()
+                f.delete()
+            }
+        } catch (_: Exception) {
+        }
+        return bmp
+    }
+
     private fun decodeThumbnail(file: File): Bitmap? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -5001,34 +5041,38 @@ class MainActivity : Activity() {
     }
     }
 
-    /** Resolves the thumbnail for a slot's stored item (if any). */
+    /** Resolves a slot's thumbnail from cache; decodes big files off the UI thread on a miss. */
     private fun slotThumbnail(position: Int): Bitmap? {
         val entry = slotItems[position] ?: return null
         slotThumbCache[entry]?.let { return it }
-        val bmp = try {
-            if (entry.startsWith("c:")) {
-                val id = entry.substring(2).toLong()
-                cloudThumbCache.get(id) ?: loadCloudThumbFromDisk(id)
-            } else {
-                // Search the FULL library list — the filtered list misses items
-                // whenever a filter chip other than "All" is active.
-                val file = libraryItems.firstOrNull { it.name == entry } ?: return null
-                if (classify(file) == "GIF") {
-                    val bytes = file.readBytes()
-                    var frame: Bitmap? = null
-                    GifDecoder.decode(bytes) { b, _ ->
-                        if (frame == null) frame = b.copy(Bitmap.Config.ARGB_8888, false)
+        if (entry.startsWith("c:")) {
+            val id = entry.substring(2).toLong()
+            return cloudThumbCache.get(id) ?: loadCloudThumbFromDisk(id)
+        }
+        // Search the FULL library list — the filtered list misses items
+        // whenever a filter chip other than "All" is active.
+        val file = libraryItems.firstOrNull { it.name == entry } ?: return null
+        thumbCache[file.absolutePath]?.let {
+            slotThumbCache[entry] = it
+            return it
+        }
+        if (libraryThumbInFlight.add(entry)) {
+            bg {
+                try {
+                    val bmp = decodeThumbnailCached(file)
+                    runOnUiThread {
+                        libraryThumbInFlight.remove(entry)
+                        if (bmp != null) {
+                            slotThumbCache[entry] = bmp
+                            (slotsGrid?.adapter as? BaseAdapter)?.notifyDataSetChanged()
+                        }
                     }
-                    frame
-                } else {
-                    decodeThumbnail(file)
+                } catch (_: Exception) {
+                    libraryThumbInFlight.remove(entry)
                 }
             }
-        } catch (_: Exception) {
-            null
         }
-        if (bmp != null) slotThumbCache[entry] = bmp
-        return bmp
+        return null
     }
 
     private inner class SlotsAdapter : BaseAdapter() {
@@ -5198,10 +5242,9 @@ class MainActivity : Activity() {
                 holder.imageView.setImageBitmap(null)
                 if (entry.kind != "AUDIO") {
                     bg {
-                        val bmp = decodeThumbnail(entry.file)
+                        val bmp = decodeThumbnailCached(entry.file)
                         if (bmp != null) {
                             runOnUiThread {
-                                thumbCache.put(path, bmp)
                                 if (holder.imageView.tag == path) {
                                     holder.imageView.setImageBitmap(bmp)
                                 }

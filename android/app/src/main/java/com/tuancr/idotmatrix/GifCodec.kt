@@ -507,12 +507,14 @@ object GifEncoder {
     }
 }
 
-/** Converts GIF bytes to a device-ready GIF: scale/flatten every frame, balance, re-encode. */
+/** Converts GIF bytes to a device-ready GIF: scale/flatten every frame, balance, re-encode.
+ *  Long GIFs are temporally downsampled to keep the upload short while preserving loop duration. */
 object GifConverter {
 
     data class Result(val data: ByteArray, val frameCount: Int)
 
-    private const val MAX_FRAMES = 512
+    private const val MAX_FRAMES = 96
+    private const val MAX_BYTES = 200 * 1024
 
     fun convert(
         gifData: ByteArray,
@@ -526,17 +528,41 @@ object GifConverter {
         val durations = mutableListOf<Int>()
         try {
             GifDecoder.decode(gifData) { frame, delayMs ->
-                require(frames.size < MAX_FRAMES) { "GIF has more than $MAX_FRAMES frames" }
                 frames.add(
                     ImageConverter.correctedBitmap(frame, targetWidth, targetHeight, mode, nearest, correction)
                 )
                 durations.add(delayMs)
             }
-            val encoded = GifEncoder.encode(frames, durations)
-            return Result(encoded, frames.size)
+            require(frames.isNotEmpty()) { "GIF has no frames" }
+            // Uniformly thin frames over the whole loop, folding dropped delays into the kept frames.
+            var keep = minOf(frames.size, MAX_FRAMES)
+            while (true) {
+                val (thinFrames, thinDelays) = thin(frames, durations, keep)
+                val encoded = GifEncoder.encode(thinFrames, thinDelays)
+                if (encoded.size <= MAX_BYTES || keep <= 24) {
+                    return Result(encoded, thinFrames.size)
+                }
+                keep = (keep * 0.7).toInt().coerceAtLeast(24)
+                if (keep == thinFrames.size) return Result(encoded, thinFrames.size)
+            }
         } finally {
             frames.forEach { it.recycle() }
         }
+    }
+
+    /** Picks [count] evenly spaced frames and sums each skipped frame's delay into its kept frame. */
+    private fun thin(frames: List<Bitmap>, durations: List<Int>, count: Int): Pair<List<Bitmap>, List<Int>> {
+        if (count >= frames.size) return frames to durations
+        val kept = mutableListOf<Bitmap>()
+        val delays = mutableListOf<Int>()
+        val span = frames.size.toDouble() / count
+        for (i in 0 until count) {
+            val start = (i * span).toInt()
+            val end = ((i + 1) * span).toInt().coerceAtMost(frames.size)
+            kept.add(frames[start])
+            delays.add((start until end).sumOf { durations[it] }.coerceIn(20, 655350))
+        }
+        return kept to delays
     }
 
     /** One still picture as a 1-frame GIF (for alarm pictures). Takes ownership of nothing. */

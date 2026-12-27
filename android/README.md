@@ -57,11 +57,14 @@ thread.
   official app show a number only until re-stored once from this app
 - GIF animations: decoded and recomposited by the app's own GIF codec,
   scaled and color-balanced **per frame**, re-encoded with one shared color
-  table (the device drops frames whose tables differ in size). The
-  device-ready result is pre-processed **in the background the moment a
-  picture or GIF is added to My Material** (and again on load/balance
-  changes), and cached on disk, so sending is instant (per source, panel
-  size, fit mode, pixel scaling and color balance)
+  table (the device drops frames whose tables differ in size). Long GIFs are
+  temporally downsampled to at most 96 frames / 200 KB while preserving total
+  loop duration, so big files upload quickly. The device-ready result is
+  pre-processed **in the background the moment a picture or GIF is added to
+  My Material** (and again on load/balance changes), and cached on disk, so
+  sending is instant (per source, panel size, fit mode, pixel scaling and
+  color balance). My Material and Slots share a bounded disk thumbnail cache
+  of first frames, so opening Slots never decodes a full GIF on the UI thread
 - Color balancing: sliders re-render the open previews live; on release
   the last content sent to the panel (picture, GIF, cloud animation, text
   or drawing) is re-sent automatically with the new balance, after a
