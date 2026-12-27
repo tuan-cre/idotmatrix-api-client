@@ -160,9 +160,7 @@ class MainActivity : Activity() {
     private var homeDeviceName: TextView? = null
     private var homeDeviceSub: TextView? = null
     private var homeScanButton: PixelButton? = null
-    private var homeHeroScanButton: PixelButton? = null
     private var homeReconnectButton: PixelButton? = null
-    private var homePanelSelector: PixelSelectorField? = null
     private var homeDeviceList: ListView? = null
     private var homeEmptyText: TextView? = null
     private var deviceObjects: List<DisplayDevice> = emptyList()
@@ -249,7 +247,6 @@ class MainActivity : Activity() {
     private val micLevelBlocks = mutableListOf<View>()
     private var micSceneRow: PixelSliderRow? = null
     private var micSensRow: PixelSliderRow? = null
-    private var rhythmLevelRow: PixelSliderRow? = null
     private var micRecord: AudioRecord? = null
     @Volatile private var micRunning = false
     private val micSendBusy = AtomicBoolean(false)
@@ -379,8 +376,6 @@ class MainActivity : Activity() {
                             if (info.passwordProtected) "Connected (password protected)" else "Connected"
                         homeDeviceSub?.text = "$sizeText · firmware ${info.firmwareVersion}"
                         if (panelSizeIndex() == 0 && info.screenSize != null) {
-                            val label = "Auto — ${info.screenSize}"
-                            homePanelSelector?.setValue(label)
                             settingsPanelSelector?.setValue("Auto — ${info.screenSize}")
                         }
                         setStatus("Connected: $sizeText, firmware ${info.firmwareVersion}")
@@ -1304,8 +1299,6 @@ class MainActivity : Activity() {
             listOfNotNull(homePreview, rhythmPreview, picPreview, gifPreview).forEach { it.setConnected(connected) }
             val scanLabel = if (scanning) "Stop scan" else "Scan for displays"
             homeScanButton?.text = scanLabel
-            homeHeroScanButton?.text = scanLabel
-            homeHeroScanButton?.visibility = if (connected) View.GONE else View.VISIBLE
             homeDemoButton?.text = if (demo) "Leave demo mode" else "Try demo display (this session)"
             homeDemoButton?.setStyle(if (demo) PixelTheme.BTN_SECONDARY else PixelTheme.AQUA_DARK, snow = false)
             settingsDemoToggle?.checked = demo
@@ -1721,12 +1714,6 @@ class MainActivity : Activity() {
             sendCommandUi(Protocol.screenOnOffCommand(on), if (on) "Screen on." else "Screen off.")
         }
         info.addView(powerRow)
-        homeHeroScanButton = stackedButton(hero, this, "Scan for displays", fill = PixelTheme.GREEN_DARK) {
-            toggleScan()
-        }.apply {
-            visibility = if (ble.isConnected) View.GONE else View.VISIBLE
-        }
-
         // quick actions grid (first thing below the compact hero)
         page.addView(sectionHeader(this, "Quick actions"))
         val gridCard = pixelCard(this)
@@ -1806,17 +1793,6 @@ class MainActivity : Activity() {
             }
         }
         well.addView(homeDeviceList)
-        homePanelSelector = PixelSelectorField(this, "Panel size", panelSizeLabel(panelSizeIndex())) {
-            showChoiceDialog("Panel size", PANEL_SIZE_OPTIONS, panelSizeIndex()) { picked ->
-                prefs.edit().putInt("panel_size", picked).apply()
-                homePanelSelector?.setValue(panelSizeLabel(picked))
-                settingsPanelSelector?.setValue(panelSizeLabel(picked))
-                settingsValues["panel"]?.text = currentScreenSize().toString()
-                schedulePreviewRefresh()
-                setStatus("Panel size: ${panelSizeLabel(picked)}.")
-            }
-        }
-        connCard.addView(homePanelSelector)
         if (deviceObjects.isNotEmpty()) homeEmptyText?.visibility = View.GONE
         return scroll
     }
@@ -1990,17 +1966,8 @@ class MainActivity : Activity() {
     // ---- Rhythm ----
 
     private fun buildRhythm(): View {
+        rhythmPreview = null // the Audio tab shows live mic levels, not the last picture
         val (scroll, page) = scrollPage()
-
-        val previewCard = pixelCard(this, snow = true)
-        page.addView(previewCard)
-        previewCard.addView(pixelText(this, "Panel preview", 11f, PixelTheme.ACCENT, bold = true))
-        rhythmPreview = PanelPreviewView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 150)
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
-        }
-        previewCard.addView(rhythmPreview)
 
         page.addView(sectionHeader(this, "Music player"))
         val playerCard = pixelCard(this)
@@ -2012,16 +1979,15 @@ class MainActivity : Activity() {
         val noteSlot = FrameLayout(this).apply {
             background = PixelBevelDrawable(PixelTheme.SLOT, recessed = true)
             layoutParams = LinearLayout.LayoutParams(
-                PixelTheme.dp(this@MainActivity, 48), PixelTheme.dp(this@MainActivity, 48)
+                PixelTheme.dp(this@MainActivity, 44), PixelTheme.dp(this@MainActivity, 44)
             )
         }
-        val noteIcon = PixelIconView(this).apply {
+        noteSlot.addView(PixelIconView(this).apply {
             icon = "music"
             layoutParams = FrameLayout.LayoutParams(
-                PixelTheme.dp(this@MainActivity, 28), PixelTheme.dp(this@MainActivity, 28), Gravity.CENTER
+                PixelTheme.dp(this@MainActivity, 24), PixelTheme.dp(this@MainActivity, 24), Gravity.CENTER
             )
-        }
-        noteSlot.addView(noteIcon)
+        })
         infoRow.addView(noteSlot)
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2029,8 +1995,8 @@ class MainActivity : Activity() {
                 leftMargin = PixelTheme.dp(this@MainActivity, 10)
             }
         }
-        playerTitleView = pixelText(this, "No track chosen", 15f, PixelTheme.TEXT, bold = true).apply { maxLines = 2 }
-        playerSubView = pixelText(this, "Choose a music file to play it on this phone.", 12f, PixelTheme.TEXT_MUTED)
+        playerTitleView = pixelText(this, "No track chosen", 15f, PixelTheme.TEXT, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        playerSubView = pixelText(this, "Choose a music file to play it on this phone.", 12f, PixelTheme.TEXT_MUTED).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
         texts.addView(playerTitleView)
         texts.addView(playerSubView)
         infoRow.addView(texts)
@@ -2040,8 +2006,8 @@ class MainActivity : Activity() {
             minValue = 0
             maxValue = 0
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 36)
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) }
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 32)
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
             onChanged = { v -> playerTimeView?.text = timeLabel(v, maxValue) }
             onStop = { v ->
                 try {
@@ -2061,8 +2027,7 @@ class MainActivity : Activity() {
         val playerRow = horizontalRow(this, 2).also { playerCard.addView(it) }
         playerPlayButton = stackedButton(playerRow, this, "Play", fill = PixelTheme.GREEN_DARK, weight = 1f) { togglePlayPause() }
         stackedButton(playerRow, this, "Stop", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { stopPlayer() }
-        stackedButton(playerCard, this, "Choose a music file", fill = PixelTheme.BTN_SECONDARY) { launchAudioPicker() }
-        playerCard.addView(pixelLabel(this, "Play starts the live mic rhythm too. Files are kept in Material › Audio."))
+        stackedButton(playerRow, this, "Add file", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { launchAudioPicker() }
 
         page.addView(sectionHeader(this, "Device music"))
         val musicCard = pixelCard(this)
@@ -2078,7 +2043,7 @@ class MainActivity : Activity() {
         musicCard.addView(musicEmptyText)
         val musicBox = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 240)
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 210)
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
         }
         musicAdapter = MusicAdapter()
@@ -2094,21 +2059,20 @@ class MainActivity : Activity() {
         }
         musicBox.addView(musicListView)
         musicCard.addView(musicBox)
-        musicCard.addView(pixelLabel(this, "All audio on this phone. Tap a track to play it; the next one follows automatically."))
 
-        page.addView(sectionHeader(this, "Live phone mic"))
+        page.addView(sectionHeader(this, "Microphone"))
         val micCard = pixelCard(this)
         page.addView(micCard)
         micToggleRow = PixelToggleRow(this, "Live phone mic rhythm", false) { on ->
             if (on) startMicRhythm() else stopMicRhythm()
         }
         micCard.addView(micToggleRow)
-        val meterRow = horizontalRow(this, 8).also { micCard.addView(it) }
+        val meterRow = horizontalRow(this, 6).also { micCard.addView(it) }
         micLevelBlocks.clear()
         for (i in 0 until 7) {
             val block = View(this).apply {
                 background = PixelBevelDrawable(PixelTheme.SLOT, recessed = true)
-                layoutParams = LinearLayout.LayoutParams(0, PixelTheme.dp(this@MainActivity, 24), 1f).apply {
+                layoutParams = LinearLayout.LayoutParams(0, PixelTheme.dp(this@MainActivity, 22), 1f).apply {
                     leftMargin = PixelTheme.dp(this@MainActivity, 3)
                     rightMargin = PixelTheme.dp(this@MainActivity, 3)
                 }
@@ -2116,26 +2080,16 @@ class MainActivity : Activity() {
             micLevelBlocks.add(block)
             meterRow.addView(block)
         }
-        micCard.addView(pixelLabel(this, "Measures loudness about every 60 ms and sends it to the panel."))
-
-        page.addView(sectionHeader(this, "Panel microphone"))
-        val panelMicCard = pixelCard(this)
-        page.addView(panelMicCard)
-        panelMicCard.addView(pixelLabel(this, "Panel reacts to sound on its own. Show the clock to leave."))
+        micCard.addView(pixelLabel(this, "Panel's own microphone (reacts to sound by itself):"))
         micSceneRow = PixelSliderRow(this, "Scene", 1, 4, 1)
         micSensRow = PixelSliderRow(this, "Sensitivity", 0, 100, 50, percent = true)
-        panelMicCard.addView(micSceneRow)
-        panelMicCard.addView(micSensRow)
-        stackedButton(panelMicCard, this, "Start microphone mode", fill = PixelTheme.GREEN_DARK) {
+        micCard.addView(micSceneRow)
+        micCard.addView(micSensRow)
+        stackedButton(micCard, this, "Start microphone mode", fill = PixelTheme.GREEN_DARK) {
             sendCommandUi(
                 Protocol.microphoneCommand(micSceneRow?.value ?: 1, micSensRow?.value ?: 50),
                 "Microphone mode started."
             )
-        }
-        rhythmLevelRow = PixelSliderRow(this, "Phone-mic loudness frame", 1, 7, 4)
-        panelMicCard.addView(rhythmLevelRow)
-        stackedButton(panelMicCard, this, "Send one rhythm frame", fill = PixelTheme.BTN_SECONDARY, snow = false) {
-            sendCommandUi(Protocol.imageRhythmCommand(rhythmLevelRow?.value ?: 4), "Rhythm frame sent.")
         }
         return scroll
     }
@@ -2158,7 +2112,6 @@ class MainActivity : Activity() {
     private fun pickPanelSize() {
         showChoiceDialog("Panel size", PANEL_SIZE_OPTIONS, panelSizeIndex()) { picked ->
             prefs.edit().putInt("panel_size", picked).apply()
-            homePanelSelector?.setValue(panelSizeLabel(picked))
             settingsPanelSelector?.setValue(panelSizeLabel(picked))
             settingsValues["panel"]?.text = currentScreenSize().toString()
             schedulePreviewRefresh()
@@ -2475,9 +2428,9 @@ class MainActivity : Activity() {
         page.addView(card)
         stackedButton(card, this, "Choose a picture", fill = PixelTheme.GREEN_DARK) { launchImagePicker() }
         fitChipsRow(card, picFitChips, isGif = false)
-        picPixelToggle = PixelToggleRow(this, "Pixel art (nearest-neighbour scaling)", false) { schedulePreviewRefresh() }
+        picPixelToggle = PixelToggleRow(this, "Pixel art scaling", false) { schedulePreviewRefresh() }
         card.addView(picPixelToggle)
-        picPngToggle = PixelToggleRow(this, "Send as PNG (default: raw RGB like the stock app)", false) { }
+        picPngToggle = PixelToggleRow(this, "Send as PNG (instead of raw RGB)", false) { }
         card.addView(picPngToggle)
         picDestSelector = PixelSelectorField(this, "Destination", DEST_OPTIONS[picDestPos]) {
             showChoiceDialog("Destination", DEST_OPTIONS, picDestPos) { picked ->
@@ -2509,7 +2462,7 @@ class MainActivity : Activity() {
         page.addView(card)
         stackedButton(card, this, "Choose a GIF", fill = PixelTheme.GREEN_DARK) { launchGifPicker() }
         fitChipsRow(card, gifFitChips, isGif = true)
-        gifPixelToggle = PixelToggleRow(this, "Pixel art (nearest-neighbour scaling)", true) { refreshGifPreview() }
+        gifPixelToggle = PixelToggleRow(this, "Pixel art scaling", true) { refreshGifPreview() }
         card.addView(gifPixelToggle)
         gifDestSelector = PixelSelectorField(this, "Destination", DEST_OPTIONS[gifDestPos]) {
             showChoiceDialog("Destination", DEST_OPTIONS, gifDestPos) { picked ->
@@ -2547,7 +2500,7 @@ class MainActivity : Activity() {
         card.addView(textColorSelector)
         textSpeedRow = PixelSliderRow(this, "Speed", 5, 100, 95, percent = true)
         card.addView(textSpeedRow)
-        textLargeToggle = PixelToggleRow(this, "Large characters (16x32 cells instead of 8x16)", false) { }
+        textLargeToggle = PixelToggleRow(this, "Large characters (16x32 cells)", false) { }
         card.addView(textLargeToggle)
         card.addView(pixelLabel(this, "White uses the balanced white."))
         return root
@@ -2609,7 +2562,7 @@ class MainActivity : Activity() {
 
         eraserToggle = PixelToggleRow(this, "Eraser", false) { on -> drawingView?.erasing = on }
         card.addView(eraserToggle)
-        liveDrawToggle = PixelToggleRow(this, "Live draw — send each finished stroke", true) { }
+        liveDrawToggle = PixelToggleRow(this, "Live draw (send each stroke)", true) { }
         card.addView(liveDrawToggle)
         val buttonRow = horizontalRow(this, 4).also { card.addView(it) }
         stackedButton(buttonRow, this, "Clear canvas", danger = true, weight = 1f) { drawingView?.clearAll() }
@@ -2877,7 +2830,7 @@ class MainActivity : Activity() {
         card.addView(alarmRingSelector)
         alarmBuzzerToggle = PixelToggleRow(this, "Buzzer beep", true) { }
         card.addView(alarmBuzzerToggle)
-        stackedButton(card, this, "Disable alarm (with the settings above)", danger = true) {
+        stackedButton(card, this, "Disable alarm", danger = true) {
             sendCommandUi(
                 Protocol.disableAlarmCommand(
                     alarmSlotPos, alarmHourRow?.value ?: 7, alarmMinRow?.value ?: 30,
@@ -2934,7 +2887,7 @@ class MainActivity : Activity() {
         val (scroll, page) = scrollPage()
         val card = pixelCard(this)
         page.addView(card)
-        card.addView(pixelLabel(this, "The 12 places in the panel's memory. Stored pictures cycle on the panel itself, 5 seconds each. Tap a slot to select it."))
+        card.addView(pixelLabel(this, "Stored items cycle on the panel automatically. Tap a slot to select it."))
         slotsGrid = GridView(this).apply {
             numColumns = 3
             verticalSpacing = PixelTheme.dp(this@MainActivity, 8)
@@ -5296,7 +5249,7 @@ class MainActivity : Activity() {
         )
 
         /** Short labels that fit the narrow hotbar slots at 10sp (full names stay in the header). */
-        private val HOTBAR_LABELS = listOf("Home", "Model", "Cloud", "Audio", "Setup")
+        private val HOTBAR_LABELS = listOf("Home", "Model", "Cloud", "Rhythm", "Settings")
 
         private val PANEL_SIZE_OPTIONS = listOf(
             "Auto (from device)", "32x32", "64x64", "16x16", "24x48 (48 wide x 24 high)"

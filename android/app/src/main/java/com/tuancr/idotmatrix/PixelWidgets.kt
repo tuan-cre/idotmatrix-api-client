@@ -202,6 +202,7 @@ class PixelChip(ctx: Context, label: String, val onClick: () -> Unit) : PixelBut
         textSize = PixelTheme.scaledSp(11f)
         minHeight = PixelTheme.dp(ctx, 34)
         maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
         gravity = Gravity.CENTER
         val hp = PixelTheme.dp(ctx, 4)
         setPadding(hp, hp, hp, hp)
@@ -514,7 +515,10 @@ class PixelSelectorField(
     onClick: () -> Unit,
 ) : LinearLayout(ctx) {
 
-    private val valueView: TextView = pixelText(ctx, initialValue, 13f, PixelTheme.TEXT, bold = true)
+    private val valueView: TextView = pixelText(ctx, initialValue, 13f, PixelTheme.TEXT, bold = true).apply {
+        maxLines = 2
+        ellipsize = TextUtils.TruncateAt.END
+    }
 
     init {
         orientation = VERTICAL
