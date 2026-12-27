@@ -174,8 +174,8 @@ fun stackedButton(
     return view
 }
 
-fun pixelIconButton(ctx: Context, icon: String, desc: String, onClick: () -> Unit): FrameLayout {
-    val size = PixelTheme.dp(ctx, 40)
+fun pixelIconButton(ctx: Context, icon: String, desc: String, sizeDp: Int = 40, onClick: () -> Unit): FrameLayout {
+    val size = PixelTheme.dp(ctx, sizeDp)
     return FrameLayout(ctx).apply {
         background = pixelBevelStateList(PixelTheme.STONE_BTN, snow = false, snowSeed = nextSnowSeed())
         layoutParams = ViewGroup.LayoutParams(size, size)
@@ -185,7 +185,7 @@ fun pixelIconButton(ctx: Context, icon: String, desc: String, onClick: () -> Uni
         val iconView = PixelIconView(ctx).apply {
             this.icon = icon
             layoutParams = FrameLayout.LayoutParams(
-                PixelTheme.dp(ctx, 20), PixelTheme.dp(ctx, 20), Gravity.CENTER
+                PixelTheme.dp(ctx, sizeDp / 2), PixelTheme.dp(ctx, sizeDp / 2), Gravity.CENTER
             )
         }
         addView(iconView)

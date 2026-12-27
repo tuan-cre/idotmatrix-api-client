@@ -16,6 +16,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -46,6 +47,7 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -103,7 +105,6 @@ class MainActivity : Activity() {
     private var headerTitleView: TextView? = null
     private var pillDotView: View? = null
     private var pillTextView: TextView? = null
-    private var statusTextView: TextView? = null
     private var updateBanner: LinearLayout? = null
     private var updateBannerText: TextView? = null
     private var updateStatusView: TextView? = null
@@ -489,19 +490,8 @@ class MainActivity : Activity() {
         shell.addView(header)
         shell.addView(buildUpdateBanner())
 
-        // status strip (always visible, compact single/two-line feedback)
-        statusTextView = pixelText(this, "Not connected. Open Home, tap Scan, then tap your panel.", 12f, PixelTheme.TEXT_MUTED).apply {
-            background = PixelBevelDrawable(PixelTheme.PANEL)
-            val p = PixelTheme.dp(this@MainActivity, 12)
-            setPadding(p, PixelTheme.dp(this@MainActivity, 7), p, PixelTheme.dp(this@MainActivity, 7))
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            setLineSpacing(0f, 1.12f)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) ; leftMargin = PixelTheme.dp(this@MainActivity, 12); rightMargin = PixelTheme.dp(this@MainActivity, 12) }
-        }
-        shell.addView(statusTextView)
+        // Persistent status strip dropped; errors surface as short toasts,
+        // everything stays in the diagnostics log (Settings -> Diagnostics).
 
         // upload progress strip (hidden unless a task runs)
         progressContainer = LinearLayout(this).apply {
@@ -874,17 +864,10 @@ class MainActivity : Activity() {
                 logEntries.add("[$time] $message")
                 while (logEntries.size > 120) logEntries.removeAt(0)
             }
-            val view = statusTextView ?: return@runOnUiThread
-            view.text = message
             val kind = if (forceKind != KIND_AUTO) forceKind else classify(message)
-            view.setTextColor(
-                when (kind) {
-                    KIND_ERROR -> PixelTheme.RED
-                    KIND_SUCCESS -> PixelTheme.SUCCESS
-                    KIND_PROGRESS -> PixelTheme.ACCENT
-                    else -> PixelTheme.TEXT_MUTED
-                }
-            )
+            if (kind == KIND_ERROR) {
+                Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
+            }
             settingsDiagnosticsText?.text = recentLogText()
         }
     }
@@ -1963,23 +1946,23 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
         }
-        navRow.addView(pixelIconButton(this, "chevron_left", "Previous page") {
+        navRow.addView(pixelIconButton(this, "chevron_left", "Previous page", sizeDp = 32) {
             if (cloudPageNumber > 1) fetchCloudPage(cloudPageNumber - 1)
         })
-        val refresh = pixelIconButton(this, "refresh", "Refresh cloud gallery") {
+        val refresh = pixelIconButton(this, "refresh", "Refresh cloud gallery", sizeDp = 32) {
             fetchCloudPage(cloudPageNumber)
         }
         navRow.addView(refresh, LinearLayout.LayoutParams(
-            PixelTheme.dp(this@MainActivity, 40), PixelTheme.dp(this@MainActivity, 40)
-        ).apply { leftMargin = PixelTheme.dp(this@MainActivity, 4) })
-        cloudPageLabel = pixelText(this, "", 12f, PixelTheme.TEXT_MUTED, bold = true).apply {
+            PixelTheme.dp(this@MainActivity, 32), PixelTheme.dp(this@MainActivity, 32)
+        ).apply { leftMargin = PixelTheme.dp(this@MainActivity, 3) })
+        cloudPageLabel = pixelText(this, "", 11.5f, PixelTheme.TEXT_MUTED, bold = true).apply {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         navRow.addView(cloudPageLabel)
-        navRow.addView(pixelIconButton(this, "chevron_right", "Next page") {
+        navRow.addView(pixelIconButton(this, "chevron_right", "Next page", sizeDp = 32) {
             if (cloudPageNumber < cloudTotalPages) fetchCloudPage(cloudPageNumber + 1)
         })
         root.addView(navRow)
@@ -3755,19 +3738,10 @@ class MainActivity : Activity() {
             maybeStartCloudPrefetch()
             return
         }
-        // Not cached — fetch from vendor (rate-limited). Show a brief progress indicator
-        // that auto-hides after a short delay so the UI doesn't jump.
+        // Not cached — fetch from vendor (rate-limited). The page label is the
+        // only loading indicator; no progress strip for a list request.
         cloudFetching = true
-        cloudPageLabel?.text = "Fetching cloud gallery…"
-        beginProgress("Fetching cloud gallery…", cancellable = false)
-        // Auto-hide after 3 seconds even if not done, to prevent UI jumping
-        mainHandler.postDelayed({
-            if (cloudFetching) {
-                endProgress()
-                cloudFetching = false
-                cloudPageLabel?.text = "Fetching…"
-            }
-        }, 3000)
+        cloudPageLabel?.text = "…"
         bg {
             try {
                 val result = CloudGallery.listItems(category, sz.width, sz.height, pageToFetch)
@@ -3780,14 +3754,12 @@ class MainActivity : Activity() {
                     cloudAdapter?.notifyDataSetChanged()
                     cloudGridView?.setSelection(0)
                     cloudFetching = false
-                    endProgress()
                     if (result.items.isNotEmpty()) loadCloudThumbnails(result.items)
                     maybeStartCloudPrefetch()
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     cloudFetching = false
-                    endProgress()
                     cloudPageLabel?.text = "Could not load"
                 }
                 setStatus("Cloud gallery failed: ${e.message}")
@@ -4051,7 +4023,22 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Item popup: animated preview, prev/next through the page, send, save. */
+    /** Draws frames with nearest-neighbor scaling so pixel art stays sharp. */
+    private inner class CrispPixelView : ImageView(this) {
+        private val paint = Paint().apply { isFilterBitmap = false }
+
+        override fun onDraw(canvas: Canvas) {
+            val bitmap = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap ?: return
+            val scale = minOf(width.toFloat() / bitmap.width, height.toFloat() / bitmap.height)
+            val w = bitmap.width * scale
+            val h = bitmap.height * scale
+            val left = (width - w) / 2f
+            val top = (height - h) / 2f
+            canvas.drawBitmap(bitmap, null, RectF(left, top, left + w, top + h), paint)
+        }
+    }
+
+    /** Item popup: crisp animated preview, prev/next, send, save. */
     private fun showCloudItemViewer(startIndex: Int) {
         if (cloudItems.isEmpty()) return
         val index = startIndex.coerceIn(0, cloudItems.lastIndex)
@@ -4059,71 +4046,62 @@ class MainActivity : Activity() {
         val item = cloudItems[index]
         val panel = dialogPanel(
             "Animation #${item.fileId}",
-            "${item.width}x${item.height} · ${cloudItems.size} in this page · tap outside to close",
+            "${item.width}x${item.height} · ${index + 1}/${cloudItems.size} on this page",
         )
 
-        // Square preview stage sized to the dialog's inner width, with the
-        // prev/next arrows floating on its sides (freeing the bottom row for
-        // the two action buttons).
+        // Compact square pixel-crisp stage; all four controls share one row below it.
         val side = (resources.displayMetrics.widthPixels
             - 2 * PixelTheme.dp(this, 18)
             - 2 * PixelTheme.dp(this, 14))
-            .coerceAtMost(PixelTheme.dp(this, 320))
-            .coerceAtLeast(PixelTheme.dp(this, 160))
+            .coerceAtMost(PixelTheme.dp(this, 280))
+            .coerceAtLeast(PixelTheme.dp(this, 150))
         val stage = FrameLayout(this).apply {
             background = PixelBevelDrawable(Color.rgb(22, 37, 62))
             clipToOutline = true
             layoutParams = LinearLayout.LayoutParams(side, side).apply {
-                topMargin = PixelTheme.dp(this@MainActivity, 8)
+                topMargin = PixelTheme.dp(this@MainActivity, 6)
                 gravity = Gravity.CENTER_HORIZONTAL
             }
         }
-        val image = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
+        val image = CrispPixelView().apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
         cloudViewerImage = image
         stage.addView(image)
-
-        fun stageArrow(icon: String, desc: String, gravity: Int, onClick: () -> Unit) {
-            val size = PixelTheme.dp(this@MainActivity, 44)
-            val btn = FrameLayout(this).apply {
-                background = pixelBevelStateList(Color.argb(185, 16, 26, 44))
-                contentDescription = desc
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { onClick() }
-                layoutParams = FrameLayout.LayoutParams(size, size, gravity)
-            }
-            btn.addView(PixelIconView(this).apply {
-                this.icon = icon
-                tint = Color.WHITE
-                layoutParams = FrameLayout.LayoutParams(
-                    PixelTheme.dp(this@MainActivity, 22), PixelTheme.dp(this@MainActivity, 22),
-                    Gravity.CENTER
-                )
-            })
-            stage.addView(btn)
-        }
-        stageArrow("chevron_left", "Previous animation", Gravity.START or Gravity.CENTER_VERTICAL) {
-            showCloudItemViewer((cloudViewerIndex - 1 + cloudItems.size) % cloudItems.size)
-        }
-        stageArrow("chevron_right", "Next animation", Gravity.END or Gravity.CENTER_VERTICAL) {
-            showCloudItemViewer((cloudViewerIndex + 1) % cloudItems.size)
-        }
         panel.addView(stage)
 
-        val actionRow = horizontalRow(this, 6)
-        panel.addView(actionRow)
-        stackedButton(actionRow, this, "Send…", fill = PixelTheme.GREEN_DARK, weight = 1f) {
-            val current = cloudItems.getOrNull(cloudViewerIndex) ?: return@stackedButton
+        val row = horizontalRow(this, 6)
+        panel.addView(row)
+        val btnHeight = PixelTheme.dp(this, 40)
+        fun viewerButton(text: String, fill: Int, weight: Float, onClick: () -> Unit): PixelButton =
+            PixelButton(this).apply {
+                this.text = text
+                contentDescription = text
+                setStyle(fill, snow = false)
+                textSize = PixelTheme.scaledSp(12.5f)
+                isSingleLine = true
+                setPadding(PixelTheme.dp(this@MainActivity, 5), 0, PixelTheme.dp(this@MainActivity, 5), 0)
+                layoutParams = LinearLayout.LayoutParams(0, btnHeight, weight).apply {
+                    leftMargin = PixelTheme.dp(this@MainActivity, 2)
+                    rightMargin = PixelTheme.dp(this@MainActivity, 2)
+                }
+                setOnClickListener { onClick() }
+            }
+        row.addView(viewerButton("<", PixelTheme.BTN_SECONDARY, 0.55f) {
+            showCloudItemViewer((cloudViewerIndex - 1 + cloudItems.size) % cloudItems.size)
+        })
+        row.addView(viewerButton(">", PixelTheme.BTN_SECONDARY, 0.55f) {
+            showCloudItemViewer((cloudViewerIndex + 1) % cloudItems.size)
+        })
+        row.addView(viewerButton("Send…", PixelTheme.GREEN_DARK, 1.15f) {
+            val current = cloudItems.getOrNull(cloudViewerIndex) ?: return@viewerButton
             showCloudItemActions(current)
-        }
-        stackedButton(actionRow, this, "Save to My Material", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
+        })
+        row.addView(viewerButton("Save", PixelTheme.BTN_SECONDARY, 1f) {
             saveCloudItemToLibrary(item)
-        }
+        })
 
         showOverlay(panel)
         val cachedFrames = cloudViewerFrameCache.get(item.fileId)
