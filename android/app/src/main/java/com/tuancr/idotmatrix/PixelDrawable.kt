@@ -153,6 +153,23 @@ class StoneBackgroundDrawable(@Suppress("UNUSED_PARAMETER") radiusPx: Float) : D
     override fun draw(canvas: Canvas) {
         val b = bounds
         if (b.width() <= 0 || b.height() <= 0) return
+        if (PixelTheme.isDark) {
+            paint.shader = LinearGradient(
+                0f, b.top.toFloat(), 0f, b.bottom.toFloat(),
+                intArrayOf(Color.rgb(14, 11, 30), Color.rgb(24, 19, 48), Color.rgb(14, 12, 32)),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP,
+            )
+            paint.alpha = 255
+            canvas.drawRect(b, paint)
+            val d = Resources.getSystem().displayMetrics.density
+            val w = b.width().toFloat()
+            val h = b.height().toFloat()
+            val glow = Paint().apply { isAntiAlias = true; color = Color.argb(46, 126, 86, 220) }
+            canvas.drawOval(RectF(-w * 0.3f, -h * 0.12f, w * 0.9f, h * 0.4f), glow)
+            glow.color = Color.argb(32, 76, 120, 230)
+            canvas.drawOval(RectF(w * 0.35f, h * 0.6f, w * 1.3f, h * 1.05f), glow)
+            return
+        }
         paint.shader = LinearGradient(
             0f, b.top.toFloat(), 0f, b.bottom.toFloat(),
             intArrayOf(Color.rgb(190, 220, 252), Color.rgb(216, 236, 255), Color.rgb(240, 248, 255)),
