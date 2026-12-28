@@ -1,5 +1,6 @@
 package com.tuancr.idotmatrix
 
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
@@ -8,6 +9,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
@@ -21,6 +23,7 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -38,8 +41,15 @@ import java.util.concurrent.TimeUnit
  * All `send*`/`request*` functions block until the device answered or a timeout hit, so call
  * them from [io] (or any background thread), never from the main thread. Listener callbacks
  * are always delivered on the main thread.
+ *
+ * The activity asks for the Bluetooth permission before it scans or connects, and Android ends
+ * the process when the user takes the permission away, so the calls here do not check it again.
  */
-class BleClient(private val context: Context) : DisplayClient {
+@SuppressLint("MissingPermission")
+class BleClient(context: Context) : DisplayClient {
+
+    // the client can outlive a screen for a moment: never hold on to the activity
+    private val context: Context = context.applicationContext
 
     override val isDemo: Boolean get() = false
 
@@ -52,7 +62,7 @@ class BleClient(private val context: Context) : DisplayClient {
     private val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "ble-io") }
 
     private val bluetoothManager =
-        context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        this.context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
     private val adapter: BluetoothAdapter? = bluetoothManager?.adapter
 
     override val isBluetoothAvailable: Boolean get() = adapter != null
@@ -61,38 +71,46 @@ class BleClient(private val context: Context) : DisplayClient {
     @Volatile
     private var gatt: BluetoothGatt? = null
 
+    @Volatile
     private var writeCharacteristic: BluetoothGattCharacteristic? = null
-    private var notifyCharacteristic: BluetoothGattCharacteristic? = null
+
+    /** A write waiting for its callback; [ok] is only true when the stack confirmed it. */
+    private class PendingWrite {
+        val latch = CountDownLatch(1)
+
+        @Volatile
+        var ok = false
+
+        fun finish(success: Boolean) {
+            ok = success
+            latch.countDown()
+        }
+    }
 
     @Volatile
-    private var writeLatch: CountDownLatch? = null
+    private var pendingWrite: PendingWrite? = null
 
-    // Connection attempt state: a plain connectGatt() call can hang forever or fail
-    // transiently with GATT status 133, so attempts are closed, timed out, and
-    // retried once instead of silently doing nothing (the "tap Connect, nothing
-    // happens" failure mode).
+    // Connection attempt state, only touched on the main thread: a plain connectGatt() call
+    // can hang forever or fail transiently with GATT status 133, so attempts are closed,
+    // timed out, and retried once instead of silently doing nothing.
     @Volatile
     private var servicesReady = false
-
-    @Volatile
-    private var userDisconnecting = false
-
+    private var notificationsRequested = false
     private var pendingDevice: BluetoothDevice? = null
     private var connectAttempts = 0
     private var discoverRetries = 0
 
+    @Volatile
+    private var isShutDown = false
+
     private val connectTimeoutRunnable = Runnable {
-        if (!servicesReady && gatt != null && pendingDevice != null) {
+        if (!servicesReady && pendingDevice != null) {
             val name = bluetoothDeviceName(pendingDevice)
-            closeGatt()
-            pendingDevice = null
-            postStatus(
-                "Connecting to $name timed out after 15 s — keep the panel close and powered, " +
-                    "then tap Connect again. (If this repeats, send me this exact message.)"
-            )
-            mainHandler.post { listener?.onDisconnected("Connection timed out") }
+            connectionFailed("Connecting to $name timed out. Keep the display close and powered, then try again.")
         }
     }
+
+    private val mtuTimeoutRunnable = Runnable { gatt?.let { enableNotifications(it) } }
 
     private val reconnectRunnable = Runnable {
         pendingDevice?.let { connectAttempt(it) }
@@ -124,19 +142,26 @@ class BleClient(private val context: Context) : DisplayClient {
     private val foundDevices = linkedMapOf<String, DisplayDevice>()
 
     /** Runs [task] on the BLE IO thread. */
-    override fun io(task: () -> Unit) {
-        ioExecutor.execute {
-            try {
-                task()
-            } catch (e: Exception) {
-                postStatus("Error: ${e.message ?: e.javaClass.simpleName}")
+    override fun io(task: () -> Unit): Boolean {
+        if (isShutDown) return false
+        return try {
+            ioExecutor.execute {
+                try {
+                    task()
+                } catch (e: Exception) {
+                    if (!isShutDown) postStatus("Error: ${e.message ?: e.javaClass.simpleName}")
+                }
             }
+            true
+        } catch (_: RejectedExecutionException) {
+            false
         }
     }
 
     override fun shutdown() {
-        userDisconnecting = true
+        isShutDown = true
         pendingDevice = null
+        stopScan()
         closeGatt()
         ioExecutor.shutdownNow()
     }
@@ -151,9 +176,10 @@ class BleClient(private val context: Context) : DisplayClient {
     private val scanTimeoutRunnable = Runnable {
         if (isScanning) {
             stopScan()
+            postLinkState(scanning = false, connecting = false)
             val foundAny = synchronized(foundDevices) { foundDevices.isNotEmpty() }
             postStatus(
-                if (foundAny) "Scan finished — pick a display above and tap Connect."
+                if (foundAny) "Scan finished — tap your display to connect."
                 else "No display found in 30 s. Check: panel powered on and nearby, Nearby devices permission " +
                     "allowed (Settings > Apps > iDotMatrix Studio > Permissions), Bluetooth on. " +
                     "On Android 11 and older the system Location toggle must also be on."
@@ -197,6 +223,7 @@ class BleClient(private val context: Context) : DisplayClient {
                         scanRetryScheduled = true
                         postStatus("Scan was already running — restarting it…")
                         mainHandler.postDelayed(scanStartRunnable, 600)
+                        return
                     } else {
                         scanRetryScheduled = false
                         postStatus("Scan could not restart (code 1). Turn Bluetooth off and on, then tap Scan.")
@@ -213,6 +240,7 @@ class BleClient(private val context: Context) : DisplayClient {
                 )
                 else -> postStatus("Scan failed (code $errorCode). Turn Bluetooth off and on, then tap Scan again.")
             }
+            postLinkState(scanning = false, connecting = false)
         }
     }
 
@@ -227,6 +255,7 @@ class BleClient(private val context: Context) : DisplayClient {
 
     private fun beginScan(): Boolean {
         val scanner = adapter?.bluetoothLeScanner ?: run {
+            postLinkState(scanning = false, connecting = false)
             postStatus("Bluetooth LE scanning is not available on this device")
             return false
         }
@@ -239,17 +268,18 @@ class BleClient(private val context: Context) : DisplayClient {
                 .build()
             scanner.startScan(null, settings, scanCallback)
             isScanning = true
-            scanRetryScheduled = false
             mainHandler.removeCallbacks(scanTimeoutRunnable)
             mainHandler.postDelayed(scanTimeoutRunnable, SCAN_TIMEOUT_MS)
             postStatus("Scanning for iDotMatrix displays…")
             true
         } catch (e: SecurityException) {
             isScanning = false
+            postLinkState(scanning = false, connecting = false)
             postStatus("Bluetooth permission missing — allow it, then tap Scan again. (${e.message})")
             false
         } catch (e: Exception) {
             isScanning = false
+            postLinkState(scanning = false, connecting = false)
             postStatus("Scan could not start: ${e.message}")
             false
         }
@@ -267,8 +297,10 @@ class BleClient(private val context: Context) : DisplayClient {
         // Never collide with a still-running scan (that is error code 1): stop first,
         // then start on the next main-loop turn so the stack can unregister.
         stopScan()
-        mainHandler.removeCallbacks(scanStartRunnable)
+        synchronized(foundDevices) { foundDevices.clear() } // a new scan only lists what is there now
+        scanRetryScheduled = false
         mainHandler.post(scanStartRunnable)
+        postLinkState(scanning = true, connecting = false)
         postStatus("Scanning for iDotMatrix displays…")
         return true
     }
@@ -287,90 +319,30 @@ class BleClient(private val context: Context) : DisplayClient {
 
     // --- GATT ---
 
+    // GATT callbacks arrive on a binder thread. Everything that changes the connection state is
+    // handed to the main thread, where connect/disconnect/timeouts run too, so none of it races.
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-            if (g !== gatt) return // stale callback from a client we already closed
-            when (newState) {
-                BluetoothProfile.STATE_CONNECTED -> {
-                    postStatus("Connected, discovering services…")
-                    g.discoverServices()
-                }
-                BluetoothProfile.STATE_DISCONNECTED -> {
-                    val wasReady = servicesReady
-                    writeLatch?.countDown()
-                    writeLatch = null
-                    gatt = null
-                    writeCharacteristic = null
-                    notifyCharacteristic = null
-                    connectedDevice = null
-                    servicesReady = false
-                    if (!wasReady && !userDisconnecting && pendingDevice != null && connectAttempts < 2) {
-                        postStatus("Connection failed (GATT status $status) — retrying once…")
-                        mainHandler.postDelayed(reconnectRunnable, 800)
-                    } else {
-                        if (!wasReady && !userDisconnecting) {
-                            postStatus(
-                                "Connection failed (GATT status $status) after retrying. " +
-                                    "Move the panel closer, turn it off/on, then tap Connect again."
-                            )
-                        }
-                        mainHandler.post {
-                            listener?.onDisconnected(
-                                if (userDisconnecting) "Disconnected." else "Disconnected (status $status)"
-                            )
-                        }
+            if (newState == BluetoothProfile.STATE_DISCONNECTED && g === gatt) pendingWrite?.finish(false)
+            mainHandler.post {
+                if (g !== gatt) return@post // stale callback from a client we already closed
+                when (newState) {
+                    BluetoothProfile.STATE_CONNECTED -> {
+                        postStatus("Connected, discovering services…")
+                        g.discoverServices()
                     }
+                    BluetoothProfile.STATE_DISCONNECTED -> onLinkLost(status)
                 }
             }
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-            if (g !== gatt) return // stale callback from a closed client
-            val service = if (status == BluetoothGatt.GATT_SUCCESS) g.getService(SERVICE_UUID) else null
-            val writeChar = service?.getCharacteristic(WRITE_UUID)
-            val notifyChar = service?.getCharacteristic(NOTIFY_UUID)
-            if (writeChar == null || notifyChar == null) {
-                if (discoverRetries < 2) {
-                    discoverRetries++
-                    postStatus("Service discovery incomplete (status $status) — retrying…")
-                    mainHandler.postDelayed({ g.discoverServices() }, 600)
-                    return
-                }
-                val seen = try {
-                    g.services.joinToString(", ") { it.uuid.toString() }
-                } catch (_: Exception) {
-                    ""
-                }
-                postStatus("iDotMatrix service not found on this device (status $status). Services seen: $seen")
-                closeGatt()
-                pendingDevice = null
-                mainHandler.post { listener?.onDisconnected("iDotMatrix service not found") }
-                return
-            }
-            writeCharacteristic = writeChar
-            notifyCharacteristic = notifyChar
-            g.setCharacteristicNotification(notifyChar, true)
-            val cccd = notifyChar.getDescriptor(CCCD_UUID)
-            if (cccd != null) {
-                @Suppress("DEPRECATION")
-                cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                @Suppress("DEPRECATION")
-                g.writeDescriptor(cccd)
-            }
-            try {
-                g.requestMtu(512)
-            } catch (_: Exception) {
-            }
-            connectedDevice = g.device
-            servicesReady = true
-            mainHandler.removeCallbacks(connectTimeoutRunnable)
-            val raw = g.device
-            val display = DisplayDevice(raw.address, bluetoothDeviceName(raw), raw)
-            mainHandler.post { listener?.onConnected(display) }
+            mainHandler.post { if (g === gatt) onServices(g, status) }
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
-            negotiatedMtu = mtu
+            if (status == BluetoothGatt.GATT_SUCCESS) negotiatedMtu = mtu
+            mainHandler.post { if (g === gatt) enableNotifications(g) }
         }
 
         @Deprecated("Deprecated in API 33, kept for older Android versions")
@@ -392,28 +364,118 @@ class BleClient(private val context: Context) : DisplayClient {
             characteristic: BluetoothGattCharacteristic,
             status: Int,
         ) {
-            writeLatch?.countDown()
+            if (g === gatt) pendingWrite?.finish(status == BluetoothGatt.GATT_SUCCESS)
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 postStatus("Enabling notifications failed (status $status)")
             }
+            mainHandler.post { if (g === gatt) finishSetup(g) }
         }
+    }
+
+    // Android runs one GATT operation at a time and silently refuses a second one. The setup is
+    // therefore a chain: services -> MTU -> notifications -> ready. Announcing the connection
+    // earlier makes the first command (the device info request) fail.
+
+    private fun onServices(g: BluetoothGatt, status: Int) {
+        val service = if (status == BluetoothGatt.GATT_SUCCESS) g.getService(SERVICE_UUID) else null
+        val writeChar = service?.getCharacteristic(WRITE_UUID)
+        if (writeChar == null || service.getCharacteristic(NOTIFY_UUID) == null) {
+            if (discoverRetries < 2) {
+                discoverRetries++
+                postStatus("Service discovery incomplete (status $status) — retrying…")
+                mainHandler.postDelayed({ if (g === gatt) g.discoverServices() }, 600)
+            } else {
+                connectAttempts = MAX_CONNECT_ATTEMPTS // another try finds the same services
+                connectionFailed("This device does not offer the iDotMatrix service (status $status).")
+            }
+            return
+        }
+        writeCharacteristic = writeChar
+        val requested = try {
+            g.requestMtu(512)
+        } catch (_: Exception) {
+            false
+        }
+        if (requested) mainHandler.postDelayed(mtuTimeoutRunnable, MTU_TIMEOUT_MS) else enableNotifications(g)
+    }
+
+    private fun enableNotifications(g: BluetoothGatt) {
+        mainHandler.removeCallbacks(mtuTimeoutRunnable)
+        if (notificationsRequested) return // the device may change the MTU again later
+        notificationsRequested = true
+        val started = try {
+            val notifyChar = g.getService(SERVICE_UUID)?.getCharacteristic(NOTIFY_UUID)
+            val cccd = notifyChar?.getDescriptor(CCCD_UUID)
+            if (notifyChar != null) g.setCharacteristicNotification(notifyChar, true)
+            cccd != null && writeCccd(g, cccd)
+        } catch (_: Exception) {
+            false
+        }
+        if (!started) finishSetup(g)
+    }
+
+    private fun writeCccd(g: BluetoothGatt, cccd: BluetoothGattDescriptor): Boolean {
+        val value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return g.writeDescriptor(cccd, value) == BluetoothStatusCodes.SUCCESS
+        }
+        @Suppress("DEPRECATION")
+        cccd.value = value
+        @Suppress("DEPRECATION")
+        return g.writeDescriptor(cccd)
+    }
+
+    private fun finishSetup(g: BluetoothGatt) {
+        if (servicesReady) return
+        servicesReady = true
+        connectAttempts = 0
+        mainHandler.removeCallbacks(connectTimeoutRunnable)
+        val raw = g.device
+        connectedDevice = raw
+        postLinkState(scanning = false, connecting = false)
+        val display = DisplayDevice(raw.address, bluetoothDeviceName(raw), raw)
+        mainHandler.post { if (g === gatt) listener?.onConnected(display) }
+    }
+
+    private fun onLinkLost(status: Int) {
+        if (!servicesReady) {
+            connectionFailed("Connection failed (GATT status $status). Move the display closer or restart it, then try again.")
+            return
+        }
+        closeGatt()
+        pendingDevice = null
+        postLinkState(scanning = false, connecting = false)
+        mainHandler.post { listener?.onDisconnected("Connection to the display was lost.", wasConnected = true) }
+    }
+
+    /** One failed attempt: tries once more, then reports [message]. */
+    private fun connectionFailed(message: String) {
+        closeGatt()
+        if (pendingDevice != null && connectAttempts < MAX_CONNECT_ATTEMPTS && !isShutDown) {
+            postStatus("Connecting did not work, trying once more…")
+            mainHandler.postDelayed(reconnectRunnable, 800)
+            return
+        }
+        pendingDevice = null
+        postLinkState(scanning = false, connecting = false)
+        mainHandler.post { listener?.onDisconnected(message, wasConnected = false) }
     }
 
     /** Closes the current GATT client (if any) and clears connection state. Idempotent. */
     private fun closeGatt() {
         mainHandler.removeCallbacks(connectTimeoutRunnable)
+        mainHandler.removeCallbacks(mtuTimeoutRunnable)
         mainHandler.removeCallbacks(reconnectRunnable)
         val client = gatt
         gatt = null
         writeCharacteristic = null
-        notifyCharacteristic = null
         connectedDevice = null
         servicesReady = false
-        writeLatch?.countDown()
-        writeLatch = null
+        notificationsRequested = false
+        pendingWrite?.finish(false)
         if (client != null) {
             try {
                 client.disconnect()
@@ -423,13 +485,6 @@ class BleClient(private val context: Context) : DisplayClient {
                 client.close()
             } catch (_: Exception) {
             }
-        }
-    }
-
-    private fun scheduleReconnectOnce() {
-        if (connectAttempts < 2 && pendingDevice != null && !userDisconnecting) {
-            postStatus("Retrying connection once…")
-            mainHandler.postDelayed(reconnectRunnable, 800)
         }
     }
 
@@ -447,46 +502,40 @@ class BleClient(private val context: Context) : DisplayClient {
             // Plain (auto) transport: TRANSPORT_LE makes some stacks fail the
             // connection with status 133, and the panel is BLE-only anyway.
             gatt = device.connectGatt(context, false, gattCallback)
-            if (gatt == null) {
-                postStatus("connectGatt returned no client")
-                scheduleReconnectOnce()
-                return
-            }
-            mainHandler.removeCallbacks(connectTimeoutRunnable)
-            mainHandler.postDelayed(connectTimeoutRunnable, CONNECT_TIMEOUT_MS)
         } catch (e: Exception) {
-            postStatus("Connect failed: ${e.message}")
-            scheduleReconnectOnce()
+            connectionFailed("Connecting failed: ${e.message}")
+            return
         }
+        if (gatt == null) {
+            connectionFailed("Connecting failed: Bluetooth gave no connection. Turn Bluetooth off and on.")
+            return
+        }
+        mainHandler.postDelayed(connectTimeoutRunnable, CONNECT_TIMEOUT_MS)
     }
 
     override fun connect(device: DisplayDevice) {
         stopScan()
-        if (adapter == null) {
-            postStatus("Bluetooth is not available on this device")
-            return
-        }
         val raw = device.bluetoothDevice ?: try {
-            adapter.getRemoteDevice(device.address)
+            adapter?.getRemoteDevice(device.address)
         } catch (_: Exception) {
             null
         }
         if (raw == null) {
-            postStatus("The remembered display is no longer reachable — scan again.")
-            mainHandler.post { listener?.onDisconnected("Display not reachable") }
+            postLinkState(scanning = false, connecting = false)
+            mainHandler.post { listener?.onDisconnected("Display not reachable — scan again.", wasConnected = false) }
             return
         }
-        userDisconnecting = false
+        postLinkState(scanning = false, connecting = true)
         connectAttempts = 0
         pendingDevice = raw
         connectAttempt(raw)
     }
 
     override fun disconnect() {
-        userDisconnecting = true
         pendingDevice = null
         stopScan()
         closeGatt()
+        postLinkState(scanning = false, connecting = false)
     }
 
     override fun deviceNameOf(device: DisplayDevice?): String {
@@ -506,49 +555,60 @@ class BleClient(private val context: Context) : DisplayClient {
         return name ?: device.address
     }
 
-    override val isConnected: Boolean get() = gatt != null && writeCharacteristic != null
+    override val isConnected: Boolean get() = servicesReady && gatt != null
 
     // --- blocking send primitives (background thread only) ---
 
     /**
      * Writes one packet with response (like the official app) and waits for the write to
-     * complete. With-response writes are fragmented by the stack at the MTU, so 509-byte
-     * packets are fine.
+     * complete. Returns true only when the stack confirmed it.
      */
     private fun writePacket(packet: ByteArray): Boolean {
         val g = gatt ?: return false
         val ch = writeCharacteristic ?: return false
+        val write = PendingWrite()
+        pendingWrite = write
         return try {
-            @Suppress("DEPRECATION")
-            ch.value = packet
-            ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            val latch = CountDownLatch(1)
-            writeLatch = latch
-            @Suppress("DEPRECATION")
-            val started = g.writeCharacteristic(ch)
-            if (!started) {
-                writeLatch = null
-                return false
+            // "busy" only lasts until the previous operation reported back
+            var started = startWrite(g, ch, packet)
+            var tries = 0
+            while (!started && tries++ < 10 && g === gatt) {
+                Thread.sleep(20)
+                started = startWrite(g, ch, packet)
             }
-            val finished = latch.await(5, TimeUnit.SECONDS)
-            writeLatch = null
-            finished
+            started && write.latch.await(5, TimeUnit.SECONDS) && write.ok
+        } catch (e: InterruptedException) {
+            throw e
         } catch (e: Exception) {
             postStatus("Write failed: ${e.message}")
-            writeLatch = null
             false
+        } finally {
+            pendingWrite = null
         }
+    }
+
+    private fun startWrite(g: BluetoothGatt, ch: BluetoothGattCharacteristic, packet: ByteArray): Boolean {
+        val type = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return g.writeCharacteristic(ch, packet, type) == BluetoothStatusCodes.SUCCESS
+        }
+        @Suppress("DEPRECATION")
+        ch.value = packet
+        ch.writeType = type
+        @Suppress("DEPRECATION")
+        return g.writeCharacteristic(ch)
     }
 
     /** Waits for the first notification matching [matches]; non-matching ones are skipped. */
     private fun awaitNotification(timeoutMs: Long, matches: (ByteArray) -> Boolean): ByteArray? {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-        while (true) {
+        while (isConnected) { // in slices, so a lost connection does not cost the whole timeout
             val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
             if (remainingMs <= 0) return null
-            val data = notifications.poll(remainingMs, TimeUnit.MILLISECONDS) ?: return null
+            val data = notifications.poll(minOf(remainingMs, 200L), TimeUnit.MILLISECONDS) ?: continue
             if (matches(data)) return data
         }
+        return null
     }
 
     /**
@@ -562,6 +622,7 @@ class BleClient(private val context: Context) : DisplayClient {
         timeoutMs: Long,
     ): Boolean {
         check(isConnected) { "Not connected" }
+        notifications.clear() // a late answer to an earlier command is not the answer to this one
         if (!writePacket(data)) {
             postStatus("Command could not be sent")
             return false
@@ -586,9 +647,6 @@ class BleClient(private val context: Context) : DisplayClient {
         }
     }
 
-    /** Writes raw bytes with response and waits for the write to finish (background thread). */
-    fun writeOnceBlocking(packet: ByteArray): Boolean = writePacket(packet)
-
     /**
      * Sends a byte stream larger than one packet (e.g. a text packet) by splitting it into
      * MTU-sized writes. The device reassembles the byte stream; the ATT MTU is not part of
@@ -608,6 +666,7 @@ class BleClient(private val context: Context) : DisplayClient {
      */
     override fun requestDeviceInfo(timeoutMs: Long): Protocol.DeviceInfo? {
         check(isConnected) { "Not connected" }
+        notifications.clear()
         val command = Protocol.setTimeCommand()
         if (!writePacket(command)) return null
         val reply = awaitNotification(timeoutMs) { Protocol.parseDeviceInfo(it) != null } ?: return null
@@ -616,37 +675,40 @@ class BleClient(private val context: Context) : DisplayClient {
         return info
     }
 
+    @Volatile
+    override var uploadCancelled: Boolean = false
+        private set
+
+    override fun prepareUpload() {
+        uploadCancelled = false
+    }
+
+    override fun cancelUpload() {
+        uploadCancelled = true
+    }
+
     /**
      * Sends an upload built by [Protocol.createStaticImagePackets]: every 4096-byte chunk is
      * written packet by packet (20 ms apart, like the official app) and the next chunk waits
      * for the device's acknowledgement. A "finished" answer to an early chunk means the device
      * already has this exact data and the rest is skipped.
      *
+     * Cancelling only takes effect between chunks. The device reads a chunk by the length in its
+     * header: cut short, it waits for the rest and swallows the start of the next upload.
+     *
      * @return true when the device confirmed the upload is complete.
      */
-    /** Set from any thread (the Cancel button) to stop [sendUploadPackets] between packets. */
-    @Volatile
-    override var uploadCancelled: Boolean = false
-        private set
-
-    override fun cancelUpload() {
-        uploadCancelled = true
-    }
-
     override fun sendUploadPackets(
         chunks: List<List<ByteArray>>,
         onProgress: ((done: Int, total: Int) -> Unit)?,
     ): Boolean {
         check(isConnected) { "Not connected" }
-        uploadCancelled = false
         chunks.forEachIndexed { index, packets ->
+            if (uploadCancelled) return false
+            notifications.clear()
             for (packet in packets) {
-                if (uploadCancelled) {
-                    postStatus("Upload cancelled.")
-                    return false
-                }
                 if (!writePacket(packet)) {
-                    postStatus("Upload failed while writing (chunk ${index + 1}/${chunks.size})")
+                    postStatus("Upload stopped while writing (chunk ${index + 1}/${chunks.size})")
                     return false
                 }
                 Thread.sleep(20) // pacing of the official app between BLE packets
@@ -659,17 +721,20 @@ class BleClient(private val context: Context) : DisplayClient {
                     return true
                 }
                 Protocol.UploadStatus.ERROR -> {
-                    postStatus("Display rejected the upload at chunk ${index + 1}/${chunks.size} (not enough space?)")
+                    postStatus("The display refused chunk ${index + 1}/${chunks.size} (not enough space?)")
                     return false
                 }
                 null -> {
-                    postStatus("Display did not acknowledge chunk ${index + 1}/${chunks.size} within 5 s")
+                    postStatus("No answer to chunk ${index + 1}/${chunks.size} within 5 s")
                     return false
                 }
             }
         }
-        onProgress?.invoke(chunks.size, chunks.size)
         return true
+    }
+
+    private fun postLinkState(scanning: Boolean, connecting: Boolean) {
+        mainHandler.post { listener?.onLinkState(scanning, connecting) }
     }
 
     private fun postStatus(message: String) {
@@ -686,6 +751,8 @@ class BleClient(private val context: Context) : DisplayClient {
 
         private const val SCAN_TIMEOUT_MS = 30000L
         private const val CONNECT_TIMEOUT_MS = 15000L
+        private const val MTU_TIMEOUT_MS = 3000L
+        private const val MAX_CONNECT_ATTEMPTS = 2
         // BluetoothLeScanner.ScanCallback failure codes (android.bluetooth.le.ScanCallback)
         private const val SCAN_FAILED_ALREADY_STARTED = 1
         private const val SCAN_FAILED_REGISTRATION_FAILED = 2

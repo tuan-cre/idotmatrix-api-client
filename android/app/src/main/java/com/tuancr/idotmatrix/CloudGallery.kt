@@ -1,6 +1,5 @@
 package com.tuancr.idotmatrix
 
-import android.util.Base64
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -8,6 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -19,7 +19,7 @@ import javax.crypto.spec.SecretKeySpec
  * AES-256-CBC encrypted and Base64 encoded, and requests are spaced at least one
  * second apart. Downloads come back weirdly encoded (Base64 written backwards,
  * URL encoded, 32 characters of padding on each side) unless they already are a
- * picture. Everything here blocks — call it from the BLE IO thread.
+ * picture. Everything here blocks — call it from a background thread.
  */
 object CloudGallery {
 
@@ -112,9 +112,8 @@ object CloudGallery {
     private fun buildRequest(params: Map<String, String>, timestamp: String, nonce: String): Pair<String, ByteArray> {
         val signed = params + mapOf("random" to nonce, "timestamp" to timestamp, "app_key" to KEY)
         val sign = md5Hex(urlEncode(queryString(signed)).toByteArray(Charsets.UTF_8))
-        val bodyText = Base64.encodeToString(
+        val bodyText = Base64.getEncoder().encodeToString(
             aesCrypt(urlEncode(queryString(params)).toByteArray(Charsets.UTF_8), encrypt = true),
-            Base64.NO_WRAP,
         )
         return "$API_URL?sign=$sign&timestamp=$timestamp&random=$nonce" to bodyText.toByteArray(Charsets.US_ASCII)
     }
@@ -122,7 +121,7 @@ object CloudGallery {
     private fun parseResponse(raw: ByteArray): JSONObject {
         val decrypted: ByteArray
         try {
-            decrypted = aesCrypt(Base64.decode(raw, Base64.DEFAULT), encrypt = false)
+            decrypted = aesCrypt(Base64.getMimeDecoder().decode(raw), encrypt = false)
         } catch (e: Exception) {
             throw CloudException("the answer of the server is not readable: ${e.message}")
         }
@@ -261,7 +260,7 @@ object CloudGallery {
             val unquoted = percentDecode(trimmed)
             val reversed = unquoted.reversed()
             val normalized = reversed.filterNot { it.isWhitespace() }.replace("-", "+").replace("_", "/")
-            val picture = Base64.decode(normalized, Base64.DEFAULT)
+            val picture = Base64.getMimeDecoder().decode(normalized)
             require(looksLikeImage(picture)) { "the decoded download is not a picture" }
             return picture
         } catch (e: CloudException) {
@@ -276,7 +275,7 @@ object CloudGallery {
         var i = 0
         while (i < text.length) {
             val ch = text[i]
-            if (ch == '%' && i + 2 < text.length + 0 && i + 2 <= text.length - 1) {
+            if (ch == '%' && i + 2 < text.length) {
                 val hex = text.substring(i + 1, i + 3)
                 out.write(Integer.parseInt(hex, 16))
                 i += 3

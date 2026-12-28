@@ -3,6 +3,7 @@ package com.tuancr.idotmatrix
 import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * Simulated iDotMatrix display for UI/UX testing without Bluetooth hardware.
@@ -88,18 +89,24 @@ class DemoDisplay : DisplayClient {
     private val scanFinishRunnable = Runnable {
         if (scanning && !shutDown) {
             scanning = false
+            postLinkState(scanning = false, connecting = false)
             postStatus("Scan finished — pick a display above and tap Connect.")
         }
     }
 
-    override fun io(task: () -> Unit) {
-        if (shutDown) return
-        ioExecutor.execute {
-            try {
-                task()
-            } catch (e: Exception) {
-                postStatus("Error: ${e.message ?: e.javaClass.simpleName}")
+    override fun io(task: () -> Unit): Boolean {
+        if (shutDown) return false
+        return try {
+            ioExecutor.execute {
+                try {
+                    task()
+                } catch (e: Exception) {
+                    postStatus("Error: ${e.message ?: e.javaClass.simpleName}")
+                }
             }
+            true
+        } catch (_: RejectedExecutionException) {
+            false
         }
     }
 
@@ -120,6 +127,7 @@ class DemoDisplay : DisplayClient {
         if (shutDown) return false
         stopScan()
         scanning = true
+        postLinkState(scanning = true, connecting = false)
         postStatus("Scanning for iDotMatrix displays…")
         mainHandler.postDelayed(scanFoundRunnable, SCAN_FOUND_DELAY_MS)
         mainHandler.postDelayed(scanFinishRunnable, SCAN_FINISH_DELAY_MS)
@@ -137,6 +145,7 @@ class DemoDisplay : DisplayClient {
     override fun connect(device: DisplayDevice) {
         if (shutDown) return
         stopScan()
+        postLinkState(scanning = false, connecting = true)
         uploadCancelled = false
         deviceInfo = null
         val token = ++connectionToken
@@ -156,12 +165,8 @@ class DemoDisplay : DisplayClient {
 
     override fun disconnect() {
         connectionToken++
-        val wasConnected = isConnected
         isConnected = false
         deviceInfo = null
-        if (wasConnected) {
-            mainHandler.post { listener?.onDisconnected("Disconnected.") }
-        }
     }
 
     override fun requestDeviceInfo(timeoutMs: Long): Protocol.DeviceInfo? {
@@ -190,6 +195,10 @@ class DemoDisplay : DisplayClient {
         return isConnected
     }
 
+    override fun prepareUpload() {
+        uploadCancelled = false
+    }
+
     override fun cancelUpload() {
         uploadCancelled = true
     }
@@ -199,7 +208,6 @@ class DemoDisplay : DisplayClient {
         onProgress: ((done: Int, total: Int) -> Unit)?,
     ): Boolean {
         check(isConnected) { "Not connected" }
-        uploadCancelled = false
         if (chunks.isEmpty()) return true
         val total = chunks.size
         chunks.forEachIndexed { index, _ ->
@@ -234,6 +242,10 @@ class DemoDisplay : DisplayClient {
                 return false
             }
         }
+    }
+
+    private fun postLinkState(scanning: Boolean, connecting: Boolean) {
+        mainHandler.post { listener?.onLinkState(scanning, connecting) }
     }
 
     private fun postStatus(message: String) {

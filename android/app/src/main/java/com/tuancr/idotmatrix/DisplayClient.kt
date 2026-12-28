@@ -27,8 +27,16 @@ interface DisplayClient {
     interface Listener {
         fun onStatus(message: String)
         fun onDevicesFound(devices: List<DisplayDevice>)
+
+        /** Scanning/connecting started or ended; the UI derives its state from this, not from messages. */
+        fun onLinkState(scanning: Boolean, connecting: Boolean)
         fun onConnected(device: DisplayDevice)
-        fun onDisconnected(reason: String)
+
+        /**
+         * The link was lost ([wasConnected]) or could not be established. Not called after
+         * [DisplayClient.disconnect]: the caller asked for that and already knows.
+         */
+        fun onDisconnected(reason: String, wasConnected: Boolean)
     }
 
     /** True for the simulated demo display, false for real BLE. */
@@ -46,11 +54,11 @@ interface DisplayClient {
     val deviceInfo: Protocol.DeviceInfo?
     val discoveredScreenSize: Protocol.ScreenSize?
 
-    /** Set by [cancelUpload], checked between upload packets. */
+    /** Set by [cancelUpload], cleared by [prepareUpload]. */
     val uploadCancelled: Boolean
 
-    /** Runs [task] on this client's BLE IO thread. */
-    fun io(task: () -> Unit)
+    /** Runs [task] on this client's BLE IO thread. Returns false when the client is shut down. */
+    fun io(task: () -> Unit): Boolean
 
     fun shutdown()
 
@@ -58,6 +66,11 @@ interface DisplayClient {
     fun stopScan()
     fun connect(device: DisplayDevice)
     fun disconnect()
+
+    /** Call when the user starts an upload, before converting: a cancel during the conversion counts too. */
+    fun prepareUpload()
+
+    /** Stops the running upload at the next chunk border (never inside a chunk). */
     fun cancelUpload()
 
     fun sendCommand(

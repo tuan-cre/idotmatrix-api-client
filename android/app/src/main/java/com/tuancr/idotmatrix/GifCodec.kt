@@ -29,6 +29,64 @@ object GifDecoder {
      * delay in milliseconds. The bitmap is recycled after the callback returns.
      */
     fun decode(data: ByteArray, onFrame: (Bitmap, Int) -> Unit) {
+        decodePixels(data) { pixels, width, height, delayMs ->
+            val bitmap = toBitmap(pixels, width, height)
+            try {
+                onFrame(bitmap, delayMs)
+            } finally {
+                bitmap.recycle()
+            }
+            true
+        }
+    }
+
+    /** Only the first frame, without decoding the rest. The caller owns the bitmap. */
+    fun firstFrame(data: ByteArray): Bitmap {
+        var first: Bitmap? = null
+        decodePixels(data) { pixels, width, height, _ ->
+            first = toBitmap(pixels, width, height)
+            false
+        }
+        return first ?: throw IllegalArgumentException("GIF contains no frames")
+    }
+
+    /**
+     * The frame that represents the animation in a thumbnail: the first one with something on
+     * it. Many animations fade or build up from an empty picture. The caller owns the bitmap.
+     */
+    fun posterFrame(data: ByteArray): Bitmap {
+        val (pixels, width, height) = posterPixels(data)
+        return toBitmap(pixels, width, height)
+    }
+
+    internal fun posterPixels(data: ByteArray): Triple<IntArray, Int, Int> {
+        var best: Triple<IntArray, Int, Int>? = null
+        var bestContent = -1
+        decodePixels(data) { pixels, width, height, _ ->
+            val plain = pixels.toList().groupingBy { it }.eachCount().maxByOrNull { it.value }!!.key
+            val content = pixels.count { pixel -> // noise in an almost plain picture does not count
+                (0..24 step 8).any { kotlin.math.abs((pixel shr it and 0xFF) - (plain shr it and 0xFF)) > 40 }
+            }
+            if (content > bestContent) {
+                bestContent = content
+                best = Triple(pixels.copyOf(), width, height)
+            }
+            content < pixels.size / 8 // enough to see something: stop
+        }
+        return best ?: throw IllegalArgumentException("GIF contains no frames")
+    }
+
+    private fun toBitmap(pixels: IntArray, width: Int, height: Int): Bitmap =
+        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+            setPixels(pixels, 0, width, 0, 0, width, height)
+        }
+
+    /**
+     * The decoder itself, free of Android classes. [onFrame] gets the canvas (ARGB, reused for
+     * the next frame), its size and the delay in ms, and returns false to stop. A file that is
+     * cut off or damaged after its first frame plays as far as it goes, like in a browser.
+     */
+    fun decodePixels(data: ByteArray, onFrame: (IntArray, Int, Int, Int) -> Boolean) {
         val reader = Reader(data)
         val header = reader.bytes(6)
         require(header.contentEquals("GIF87a".toByteArray()) || header.contentEquals("GIF89a".toByteArray())) {
@@ -39,8 +97,8 @@ object GifDecoder {
         val packed = reader.u8()
         reader.u8() // background color index (unused; frames flatten later)
         reader.u8() // pixel aspect ratio
-        require(logicalWidth > 0 && logicalHeight > 0 && logicalWidth * logicalHeight <= MAX_LOGICAL_PIXELS) {
-            "GIF logical size ${logicalWidth}x$logicalHeight is not supported"
+        require(isSupportedSize(logicalWidth, logicalHeight)) {
+            "GIF size ${logicalWidth}x$logicalHeight is not supported"
         }
         val globalPalette: IntArray? = if (packed and 0x80 != 0) {
             readPalette(reader, 2 shl (packed and 0x07))
@@ -48,88 +106,98 @@ object GifDecoder {
 
         val canvas = IntArray(logicalWidth * logicalHeight)
         var frameCount = 0
-        var prevDisposal = 0
-        var prevLeft = 0; var prevTop = 0; var prevWidth = 0; var prevHeight = 0
+        var prev: Frame? = null
         var snapshotBeforePrev: IntArray? = null
+        while (true) {
+            val frame = try {
+                nextFrame(reader, globalPalette)
+            } catch (e: IllegalArgumentException) {
+                if (frameCount > 0) null else throw e
+            } ?: break
+            require(frameCount < MAX_FRAMES) { "GIF has too many frames" }
 
-        var delayCs = 0
+            // apply the previous frame's disposal before drawing this one
+            when (prev?.disposal) {
+                2 -> fillRect(canvas, logicalWidth, logicalHeight, prev.left, prev.top, prev.width, prev.height, 0)
+                3 -> snapshotBeforePrev?.copyInto(canvas)
+            }
+            if (frame.disposal == 3) snapshotBeforePrev = canvas.copyOf()
+            draw(frame, canvas, logicalWidth, logicalHeight)
+            frameCount++
+            prev = frame
+            if (!onFrame(canvas, logicalWidth, logicalHeight, frame.delayMs)) return
+        }
+        require(frameCount > 0) { "GIF contains no frames" }
+    }
+
+    private class Frame(
+        val left: Int, val top: Int, val width: Int, val height: Int,
+        val palette: IntArray, val interlaced: Boolean, val indices: ByteArray,
+        val delayMs: Int, val disposal: Int, val transparentIndex: Int,
+    )
+
+    /** Long arithmetic: 65535 x 65535 overflows an Int and would pass the check. */
+    private fun isSupportedSize(width: Int, height: Int): Boolean =
+        width > 0 && height > 0 && width.toLong() * height <= MAX_LOGICAL_PIXELS
+
+    /** Reads up to and including the next image; null at the end of the file. */
+    private fun nextFrame(reader: Reader, globalPalette: IntArray?): Frame? {
+        var delayMs = 0
         var disposal = 0
         var transparentIndex = -1
-
-        loop@ while (true) {
-            val block = reader.u8OrNull() ?: break
-            when (block) {
-                0x3B -> break@loop // trailer
-                0x21 -> { // extension
-                    val label = reader.u8()
-                    if (label == 0xF9) { // graphic control
-                        val blockSize = reader.u8()
-                        val gcePacked = reader.u8()
-                        delayCs = reader.u16le()
-                        val transIdx = reader.u8()
-                        disposal = (gcePacked shr 2) and 0x07
-                        transparentIndex = if (gcePacked and 0x01 != 0) transIdx else -1
-                        repeat(blockSize - 4) { reader.u8() }
-                        reader.u8() // block terminator
-                    } else {
-                        skipSubBlocks(reader)
-                    }
+        while (true) {
+            when (val block = reader.u8OrNull() ?: return null) {
+                0x3B -> return null // trailer
+                0x21 -> if (reader.u8() == 0xF9) { // graphic control
+                    val blockSize = reader.u8()
+                    require(blockSize >= 4) { "damaged GIF control block" }
+                    val packed = reader.u8()
+                    delayMs = reader.u16le() * 10
+                    val index = reader.u8()
+                    disposal = (packed shr 2) and 0x07
+                    transparentIndex = if (packed and 0x01 != 0) index else -1
+                    reader.skip(blockSize - 4)
+                    reader.u8() // block terminator
+                } else {
+                    skipSubBlocks(reader)
                 }
-                0x2C -> { // image descriptor
-                    require(frameCount < MAX_FRAMES) { "GIF has too many frames" }
+                0x2C -> {
                     val left = reader.u16le()
                     val top = reader.u16le()
                     val width = reader.u16le()
                     val height = reader.u16le()
-                    val imagePacked = reader.u8()
-                    val palette = if (imagePacked and 0x80 != 0) {
-                        readPalette(reader, 2 shl (imagePacked and 0x07))
+                    require(isSupportedSize(width, height)) { "GIF frame size ${width}x$height is not supported" }
+                    val packed = reader.u8()
+                    val palette = if (packed and 0x80 != 0) {
+                        readPalette(reader, 2 shl (packed and 0x07))
                     } else globalPalette ?: throw IllegalArgumentException("GIF frame has no color table")
-                    val interlaced = imagePacked and 0x40 != 0
                     val minCodeSize = reader.u8()
-                    val compressed = readSubBlocks(reader)
-                    val indices = lzwDecode(compressed, minCodeSize, width * height)
-
-                    // apply the previous frame's disposal before drawing this one
-                    when (prevDisposal) {
-                        2 -> fillRect(canvas, logicalWidth, logicalHeight, prevLeft, prevTop, prevWidth, prevHeight, 0)
-                        3 -> snapshotBeforePrev?.let { System.arraycopy(it, 0, canvas, 0, canvas.size) }
-                    }
-                    if (disposal == 3) snapshotBeforePrev = canvas.copyOf()
-
-                    val rowOrder = if (interlaced) interlaceOrder(height) else IntArray(height) { it }
-                    for (encodedRow in 0 until height) {
-                        val destY = top + rowOrder[encodedRow]
-                        if (destY !in 0 until logicalHeight) continue
-                        val rowBase = destY * logicalWidth
-                        val srcBase = encodedRow * width
-                        for (x in 0 until width) {
-                            val destX = left + x
-                            if (destX !in 0 until logicalWidth) continue
-                            val idx = if (srcBase + x < indices.size) indices[srcBase + x].toInt() and 0xFF else 0
-                            if (idx == transparentIndex) continue
-                            val rgb = if (idx < palette.size) palette[idx] else 0
-                            canvas[rowBase + destX] = (0xFF shl 24) or rgb
-                        }
-                    }
-
-                    val bitmap = Bitmap.createBitmap(logicalWidth, logicalHeight, Bitmap.Config.ARGB_8888)
-                    bitmap.setPixels(canvas, 0, logicalWidth, 0, 0, logicalWidth, logicalHeight)
-                    try {
-                        onFrame(bitmap, delayCs * 10)
-                    } finally {
-                        bitmap.recycle()
-                    }
-                    frameCount++
-                    prevDisposal = disposal
-                    prevLeft = left; prevTop = top; prevWidth = width; prevHeight = height
-                    // graphic control applies to one frame only
-                    delayCs = 0; disposal = 0; transparentIndex = -1
+                    val indices = lzwDecode(readSubBlocks(reader), minCodeSize, width * height)
+                    return Frame(
+                        left, top, width, height, palette, packed and 0x40 != 0, indices,
+                        delayMs, disposal, transparentIndex,
+                    )
                 }
                 else -> throw IllegalArgumentException("unexpected GIF block 0x${block.toString(16)}")
             }
         }
-        require(frameCount > 0) { "GIF contains no frames" }
+    }
+
+    private fun draw(frame: Frame, canvas: IntArray, canvasWidth: Int, canvasHeight: Int) {
+        val rowOrder = if (frame.interlaced) interlaceOrder(frame.height) else null
+        for (encodedRow in 0 until frame.height) {
+            val destY = frame.top + (rowOrder?.get(encodedRow) ?: encodedRow)
+            if (destY >= canvasHeight) continue
+            val rowBase = destY * canvasWidth
+            val srcBase = encodedRow * frame.width
+            for (x in 0 until minOf(frame.width, canvasWidth - frame.left)) {
+                if (srcBase + x >= frame.indices.size) return // cut off: keep what is below
+                val index = frame.indices[srcBase + x].toInt() and 0xFF
+                if (index == frame.transparentIndex) continue
+                val rgb = if (index < frame.palette.size) frame.palette[index] else 0
+                canvas[rowBase + frame.left + x] = (0xFF shl 24) or rgb
+            }
+        }
     }
 
     private fun interlaceOrder(height: Int): IntArray {
@@ -205,8 +273,12 @@ object GifDecoder {
         }
     }
 
-    /** LZW decode; the growth/KwKwK rules here were validated byte-for-byte against Pillow. */
+    /**
+     * LZW decode; the growth/KwKwK rules here were validated byte-for-byte against Pillow.
+     * Stops after [expected] bytes: a crafted file could otherwise unpack to gigabytes.
+     */
     fun lzwDecode(data: ByteArray, minCodeSize: Int, expected: Int): ByteArray {
+        require(minCodeSize in 1..8) { "damaged GIF: LZW code size $minCodeSize" }
         val clear = 1 shl minCodeSize
         val eoi = clear + 1
         val out = ByteArrayOutputStream(expected.coerceIn(0, MAX_LOGICAL_PIXELS))
@@ -235,7 +307,7 @@ object GifDecoder {
         for (i in 0 until clear) suffix[i] = i.toByte()
         var prev = -1
 
-        while (true) {
+        while (out.size() < expected) {
             val code = read(codeSize) ?: break
             if (code == clear) {
                 codeSize = minCodeSize + 1
@@ -247,7 +319,7 @@ object GifDecoder {
             var sp = 0
             var cur = code
             if (cur == nextCode) {
-                check(prev >= 0) { "corrupt GIF: first code is a dictionary reference" }
+                require(prev >= 0) { "corrupt GIF: first code is a dictionary reference" }
                 var root = prev
                 while (root > clear) root = prefix[root]
                 stack[sp++] = suffix[root]
@@ -272,7 +344,8 @@ object GifDecoder {
             }
             prev = code
         }
-        return out.toByteArray()
+        val decoded = out.toByteArray()
+        return if (decoded.size > expected) decoded.copyOf(expected) else decoded
     }
 }
 
@@ -294,6 +367,11 @@ object GifEncoder {
             bmp.getPixels(pixels, 0, width, 0, 0, width, height)
             pixels
         }
+        return encodePixels(framePixels, width, height, durationsMs)
+    }
+
+    /** The encoder itself, free of Android classes: [framePixels] are RGB pixels, row by row. */
+    fun encodePixels(framePixels: List<IntArray>, width: Int, height: Int, durationsMs: List<Int>): ByteArray {
         val palette = buildPalette(framePixels, 256)
         var tableSize = 2
         while (tableSize < palette.size) tableSize *= 2
@@ -354,10 +432,9 @@ object GifEncoder {
     }
 
     /** Python rules from `GifModule._frame_durations`: <=10 ms becomes 100 ms, minimum 20 ms. */
-    internal fun normalizeDelayCs(durationMs: Int): Int {
-        val normalized = if (durationMs <= 10) 100 else maxOf(20, durationMs)
-        return (normalized / 10).coerceIn(1, 0xFFFF)
-    }
+    internal fun normalizeDelayMs(durationMs: Int): Int = if (durationMs <= 10) 100 else maxOf(20, durationMs)
+
+    internal fun normalizeDelayCs(durationMs: Int): Int = (normalizeDelayMs(durationMs) / 10).coerceIn(1, 0xFFFF)
 
     private fun writeU16le(out: ByteArrayOutputStream, value: Int) {
         out.write(value and 0xFF)
@@ -531,7 +608,8 @@ object GifConverter {
                 frames.add(
                     ImageConverter.correctedBitmap(frame, targetWidth, targetHeight, mode, nearest, correction)
                 )
-                durations.add(delayMs)
+                // before thinning: it adds delays up, and "0" means 100 ms per frame
+                durations.add(GifEncoder.normalizeDelayMs(delayMs))
             }
             require(frames.isNotEmpty()) { "GIF has no frames" }
             // Uniformly thin frames over the whole loop, folding dropped delays into the kept frames.

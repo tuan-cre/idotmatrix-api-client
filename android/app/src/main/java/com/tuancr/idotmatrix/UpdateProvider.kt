@@ -3,8 +3,10 @@ package com.tuancr.idotmatrix
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.database.Cursor
+import android.database.MatrixCursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -24,7 +26,24 @@ class UpdateProvider : ContentProvider() {
         selection: String?,
         selectionArgs: Array<out String>?,
         sortOrder: String?,
-    ): Cursor? = null
+    ): Cursor? {
+        // some system installers ask for the name and size first and give up without them
+        val file = try {
+            resolve(uri)
+        } catch (_: FileNotFoundException) {
+            return null
+        }
+        val columns = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        return MatrixCursor(columns, 1).apply {
+            addRow(columns.map { column ->
+                when (column) {
+                    OpenableColumns.DISPLAY_NAME -> file.name
+                    OpenableColumns.SIZE -> file.length()
+                    else -> null
+                }
+            })
+        }
+    }
 
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
 
@@ -37,14 +56,18 @@ class UpdateProvider : ContentProvider() {
         selectionArgs: Array<out String>?,
     ): Int = 0
 
-    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
+        ParcelFileDescriptor.open(resolve(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+
+    /** Only files directly in cache/updates can be named, whatever the path says. */
+    private fun resolve(uri: Uri): File {
         val context = context ?: throw FileNotFoundException("no context")
         val name = uri.lastPathSegment ?: throw FileNotFoundException("missing update file")
         val dir = File(context.cacheDir, "updates").canonicalFile
         val file = File(dir, name).canonicalFile
-        if (!file.path.startsWith(dir.path + File.separator) || !file.exists()) {
+        if (file.parentFile != dir || !file.isFile) {
             throw FileNotFoundException("update not found: $name")
         }
-        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        return file
     }
 }

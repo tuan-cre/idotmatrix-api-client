@@ -332,19 +332,32 @@ object Protocol {
         return buildCommand(DELETE_MATERIALS, slots.size, *slots.toIntArray())
     }
 
+    /** The device takes at most this many pixels per drawing command. */
+    const val MAX_GRAFFITI_PIXELS = 255
+
+    /** How many pixels fit into one BLE write of [blePacketSize] bytes (8 bytes header, 2 per pixel). */
+    fun graffitiPixelsPerCommand(blePacketSize: Int): Int =
+        ((blePacketSize - 8) / 2).coerceIn(1, MAX_GRAFFITI_PIXELS)
+
     /**
-     * Graffiti (drawing) commands, port of `GraffitiModule.set_pixels`: one command holds at
-     * most 255 pixels, longer lists are split. Payload: mode 0, r, g, b, then x/y pairs.
-     * Coordinates are validated against the known screen size by the caller.
+     * Graffiti (drawing) commands, port of `GraffitiModule.set_pixels`: longer lists are split
+     * into commands of at most [maxPixels]. Payload: mode 0, r, g, b, then x/y pairs. A full
+     * command of 255 pixels is 518 bytes, more than Android writes at once (512), so callers
+     * pass [graffitiPixelsPerCommand]. Coordinates are validated by the caller.
      */
-    fun graffitiCommands(r: Int, g: Int, b: Int, pixels: List<Pair<Int, Int>>): List<ByteArray> {
-        val chunks = if (pixels.isEmpty()) listOf(emptyList()) else pixels.chunked(255)
+    fun graffitiCommands(
+        r: Int, g: Int, b: Int, pixels: List<Pair<Int, Int>>, maxPixels: Int = MAX_GRAFFITI_PIXELS,
+    ): List<ByteArray> {
+        require(maxPixels in 1..MAX_GRAFFITI_PIXELS) { "maxPixels must be 1..255, got $maxPixels" }
+        val chunks = if (pixels.isEmpty()) listOf(emptyList()) else pixels.chunked(maxPixels)
         return chunks.map { part ->
-            val payload = mutableListOf(0, r and 0xFF, g and 0xFF, b and 0xFF)
-            for ((x, y) in part) {
-                payload += x and 0xFF; payload += y and 0xFF
+            val payload = IntArray(4 + part.size * 2)
+            payload[0] = 0; payload[1] = r and 0xFF; payload[2] = g and 0xFF; payload[3] = b and 0xFF
+            part.forEachIndexed { i, (x, y) ->
+                payload[4 + i * 2] = x and 0xFF
+                payload[5 + i * 2] = y and 0xFF
             }
-            buildCommand(GRAFFITI, *payload.toIntArray())
+            buildCommand(GRAFFITI, *payload)
         }
     }
 

@@ -83,18 +83,22 @@ thread.
 - Alarms: picture/GIF behind the 24-byte alarm header, weekday repeats,
   ring duration and buzzer; disabling an alarm
 - Cloud gallery: the vendor's animation list (signed/encrypted API, rate
-  limited), shown as a 2-column grid of live GIF preview thumbnails as soon as
+  limited), shown as a 3-column grid of live GIF preview thumbnails as soon as
   the page loads. Previews fill their tiles and carry a faint pixel grid aligned
   to the animation's real dimensions; Settings → Cloud cache can rebuild those
-  previews from cached files or clear all cloud downloads. Opening the Cloud tab
-  **prefetches every category and page in the background** (lists + thumbnails +
-  raw files cached on disk), so switching categories is instant and sending
-  works offline; color-balanced on send. Tapping an item opens a viewer with the
+  previews from cached files or clear all cloud downloads. On Wi-Fi the first
+  3 pages of every category are **prefetched in the background**, so switching
+  categories is instant (never on metered connections; at most 64 MB of files
+  are kept). A cached animation works offline; color-balanced on send. Tapping an item opens a viewer with the
   **animation playing**, prev/next through the page, Send (show now / store in a
   slot) and Save to My Material
 - Drawing (graffiti): pixel canvas, eraser, grouped per-color sends — **live
   draw** sends each finished stroke to the panel in real time (like the stock
   app), and the canvas stores raw colors so the color balancing re-tints it
+- Reliability: the connection setup runs one Bluetooth operation at a time,
+  failed writes are reported, cancelling an upload stops between two chunks (a
+  chunk cut short makes the device swallow the next upload), and with "Reconnect
+  automatically" on, a lost connection is re-established with growing pauses
 - Color balancing applies live: previews, the graffiti canvas and the last
   picture/GIF/drawing sent to the panel re-render (and re-send) the moment a
   slider changes — no re-picking needed
@@ -164,6 +168,12 @@ and `--index N` on `tap` when several nodes match. Screenshots land in
 `/tmp/opencode/idotmatrix-live/` (or `$IDM_SHOT_DIR`). Typical loop: `build`, `install`,
 `launch --fresh`, `screenshot`, inspect, `tap`/`swipe`, repeat.
 
+### Unit tests
+
+`./gradlew testDebugUnitTest lintDebug` (also run by CI) covers the protocol, the GIF codec,
+the spectrum and the caches. The expected bytes in `app/src/test/resources/protocol_vectors.txt`
+come from the Python library; `tools/protocol_vectors.py` writes them again after a protocol change.
+
 ## Next phases
 
 1. Extras chosen after parity: schedules/automations first, then
@@ -177,6 +187,9 @@ and `--index N` on `tap` when several nodes match. Screenshots land in
 - `DisplayClient.kt` — the connection interface the UI talks to (real or simulated);
   `DemoDisplay.kt` — the simulated 32x32 display for testing without hardware
 - `tools/livetest.py` — headless emulator + adb live-test helper
+- `MusicPlayer.kt`, `PlayerVisualizer.kt`, `MicCapture.kt`, `Fft.kt` — music and the rhythm
+- `MediaCache.kt` — bounded cache of converted files, `PictureLoader.kt` — decoding with
+  EXIF rotation, `AppUpdate.kt` / `UpdateProvider.kt` — the self-update
 - `ColorCorrection.kt` — the balancing transform (port of
   `idotmatrix/util/color_correction.py`)
 - `ImageConverter.kt` — scale/flatten/balance/encode, `TextRenderer.kt` —

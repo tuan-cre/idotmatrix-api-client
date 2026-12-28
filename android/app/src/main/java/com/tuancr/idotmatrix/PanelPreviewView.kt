@@ -28,9 +28,41 @@ class PanelPreviewView(context: Context) : View(context) {
     private val framePaint = Paint().apply { isAntiAlias = true; style = Paint.Style.FILL }
     private val strokePaint = Paint().apply { isAntiAlias = true; style = Paint.Style.STROKE }
 
-    fun setBitmap(newBitmap: Bitmap?) {
-        bitmap = newBitmap
+    private var frames: List<Pair<Bitmap, Int>> = emptyList()
+    private var frameIndex = 0
+    private var playing = false
+
+    private val nextFrame = object : Runnable {
+        override fun run() {
+            if (!playing || frames.size < 2) return
+            frameIndex = (frameIndex + 1) % frames.size
+            bitmap = frames[frameIndex].first
+            invalidate()
+            postDelayed(this, frames[frameIndex].second.coerceIn(20, 10000).toLong())
+        }
+    }
+
+    fun setBitmap(newBitmap: Bitmap?) = setFrames(listOfNotNull(newBitmap?.let { it to 0 }))
+
+    /** Shows a picture (one frame) or plays an animation (bitmap and delay in ms for each frame). */
+    fun setFrames(newFrames: List<Pair<Bitmap, Int>>) {
+        frames = newFrames
+        frameIndex = 0
+        bitmap = newFrames.firstOrNull()?.first
         invalidate()
+        restart()
+    }
+
+    /** Only animates while it can be seen: hidden screens stay in memory. */
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        playing = isVisible
+        restart()
+    }
+
+    private fun restart() {
+        removeCallbacks(nextFrame)
+        if (playing && frames.size > 1) postDelayed(nextFrame, frames[frameIndex].second.coerceIn(20, 10000).toLong())
     }
 
     /** 0..1 while uploading, -1 to hide. */

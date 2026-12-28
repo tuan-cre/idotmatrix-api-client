@@ -11,6 +11,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.text.InputType
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.view.ViewGroup
@@ -87,13 +88,6 @@ fun pixelCard(ctx: Context, snow: Boolean = false, fill: Int = PixelTheme.PANEL)
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = PixelTheme.dp(ctx, 8) }
     }
-
-fun recessedWell(ctx: Context): LinearLayout = LinearLayout(ctx).apply {
-    orientation = LinearLayout.VERTICAL
-    background = PixelBevelDrawable(PixelTheme.SLOT, recessed = true)
-    val p = PixelTheme.dp(ctx, 10)
-    setPadding(p, p, p, p)
-}
 
 // ------------------------------------------------------------------- button
 
@@ -273,7 +267,7 @@ class PixelSliderView(ctx: Context) : View(ctx) {
         val trackRight = width - knobR - PixelTheme.dp(context, 2)
         if (trackRight <= trackLeft) return
 
-        paint.color = Color.rgb(211, 225, 243)
+        paint.color = PixelTheme.TRACK
         canvas.drawRoundRect(trackLeft, trackTop, trackRight, trackTop + trackH, trackH / 2f, trackH / 2f, paint)
 
         val cx = trackLeft + (trackRight - trackLeft) * fraction()
@@ -303,28 +297,71 @@ class PixelSliderView(ctx: Context) : View(ctx) {
         return minValue + (f * (maxValue - minValue)).roundToInt()
     }
 
+    private val touchSlop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
+    private var downX = 0f
+
+    /**
+     * Sliders sit in scrolling pages: a finger that lands on one to scroll must not change it.
+     * The value only follows after a horizontal drag, or on a plain tap.
+     */
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.action) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                scrubbing = true
-                val v = valueAt(event.x)
-                if (v != value) {
-                    value = v
-                    invalidate()
-                    onChanged?.invoke(v)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> downX = event.x
+            MotionEvent.ACTION_MOVE -> {
+                if (!scrubbing && kotlin.math.abs(event.x - downX) > touchSlop) {
+                    scrubbing = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
                 }
-                parent?.requestDisallowInterceptTouchEvent(true)
-                return true
+                if (scrubbing) setValue(valueAt(event.x), notify = true)
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (scrubbing) {
-                    scrubbing = false
-                    onStop?.invoke(value)
-                }
-                return true
+            MotionEvent.ACTION_UP -> {
+                setValue(valueAt(event.x), notify = true)
+                scrubbing = false
+                performClick()
+                onStop?.invoke(value)
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                // the page scrolls; only a drag that already moved the value is finished
+                if (scrubbing) onStop?.invoke(value)
+                scrubbing = false
             }
         }
-        return super.onTouchEvent(event)
+        return true
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
+    // --- TalkBack and keyboard ---
+
+    private fun step(direction: Int) {
+        val size = ((maxValue - minValue) / 20).coerceAtLeast(1)
+        setValue(value + direction * size, notify = true)
+        onStop?.invoke(value)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean = when (keyCode) {
+        android.view.KeyEvent.KEYCODE_DPAD_LEFT -> { step(-1); true }
+        android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> { step(1); true }
+        else -> super.onKeyDown(keyCode, event)
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = android.widget.SeekBar::class.java.name
+        info.rangeInfo = AccessibilityNodeInfo.RangeInfo.obtain(
+            AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT, minValue.toFloat(), maxValue.toFloat(), value.toFloat(),
+        )
+        if (value < maxValue) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+        if (value > minValue) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
+    }
+
+    override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean = when (action) {
+        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> { step(1); true }
+        AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> { step(-1); true }
+        else -> super.performAccessibilityAction(action, arguments)
     }
 
     fun isScrubbing(): Boolean = scrubbing
@@ -368,6 +405,7 @@ class PixelSliderRow(
         header.addView(valueView)
         addView(header)
 
+        slider.contentDescription = label
         slider.minValue = min
         slider.maxValue = max
         slider.setValue(initial.coerceIn(min, max))
@@ -432,7 +470,7 @@ class PixelSwitchView(ctx: Context) : View(ctx) {
         val w = width.toFloat()
         val h = height.toFloat()
         val r = h / 2f
-        paint.color = if (checked) PixelTheme.GREEN_XP else Color.rgb(203, 216, 234)
+        paint.color = if (checked) PixelTheme.GREEN_XP else PixelTheme.TRACK
         canvas.drawRoundRect(0f, 0f, w, h, r, r, paint)
 
         val margin = h * 0.14f
@@ -492,6 +530,11 @@ class PixelToggleRow(
         addView(nameView)
         switch.setChecked(initial, notify = false)
         switch.onToggled = { v -> if (!adjusting) onChanged(v) }
+        // for TalkBack the row is the switch, not a label next to an unnamed one
+        switch.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        switch.isFocusable = false
+        nameView.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        contentDescription = label
         addView(switch)
         layoutParams = LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -502,6 +545,14 @@ class PixelToggleRow(
             addState(intArrayOf(), android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
         }
         setOnClickListener { checked = !checked; onChanged(checked) }
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = android.widget.Switch::class.java.name
+        info.isCheckable = true
+        @Suppress("DEPRECATION")
+        info.isChecked = checked
     }
 }
 
@@ -656,7 +707,7 @@ class PixelProgressView(ctx: Context) : View(ctx) {
         val h = PixelTheme.dp(context, 6).toFloat()
         val top = (height - h) / 2f
         val w = width.toFloat()
-        paint.color = Color.rgb(214, 227, 244)
+        paint.color = PixelTheme.TRACK
         canvas.drawRoundRect(0f, top, w, top + h, h / 2f, h / 2f, paint)
         val fillW = when {
             fraction >= 0f -> w * fraction.coerceIn(0f, 1f)
@@ -779,4 +830,10 @@ fun horizontalRow(ctx: Context, topMarginDp: Int = 6): LinearLayout = LinearLayo
     layoutParams = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
     ).apply { topMargin = PixelTheme.dp(ctx, topMarginDp) }
+}
+
+/** A tile as high as it is wide, for grids. */
+class SquareFrame(ctx: Context) : FrameLayout(ctx) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
+        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY))
 }

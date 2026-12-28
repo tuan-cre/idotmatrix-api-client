@@ -18,7 +18,13 @@ import android.graphics.Typeface
  */
 object TextRenderer {
 
-    fun renderTextBitmaps(text: String, largeCells: Boolean): ByteArray {
+    /** The characters of [text] as the panel shows them: line breaks become spaces, emoji stay whole. */
+    fun glyphs(text: String): List<String> =
+        text.replace(Regex("\\s"), " ").codePoints().toArray()
+            .filterNot { it == 0x200D || it in 0xFE00..0xFE0F } // joiners and variation selectors draw nothing
+            .map { String(Character.toChars(it)) }
+
+    fun renderTextBitmaps(glyphs: List<String>, largeCells: Boolean): ByteArray {
         val cellWidth = if (largeCells) 16 else 8
         val cellHeight = if (largeCells) 32 else 16
         val separator = byteArrayOf(if (largeCells) 0x05 else 0x02, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte())
@@ -31,12 +37,15 @@ object TextRenderer {
 
         val out = java.io.ByteArrayOutputStream()
         val pixels = IntArray(cellWidth * cellHeight)
-        for (char in text) {
+        for (glyph in glyphs) {
             val cell = Bitmap.createBitmap(cellWidth, cellHeight, Bitmap.Config.ARGB_8888)
             try {
                 val canvas = Canvas(cell)
                 canvas.drawColor(Color.BLACK)
-                val glyph = char.toString()
+                // wide letters (W, M, emoji) are squeezed into the cell instead of cut off
+                paint.textScaleX = 1f
+                val natural = paint.measureText(glyph)
+                if (natural > cellWidth) paint.textScaleX = cellWidth / natural
                 val width = paint.measureText(glyph)
                 val metrics = paint.fontMetrics
                 val textHeight = metrics.descent - metrics.ascent

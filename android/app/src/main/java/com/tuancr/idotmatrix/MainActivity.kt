@@ -1,15 +1,17 @@
 package com.tuancr.idotmatrix
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.app.TimePickerDialog
 import android.app.Activity
-import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothAdapter
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -18,11 +20,8 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
-import android.media.AudioFormat
-import android.media.AudioRecord
+import android.net.ConnectivityManager
 import android.media.MediaMetadataRetriever
-import android.media.MediaPlayer
-import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -37,6 +36,8 @@ import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowManager
 import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.FrameLayout
@@ -47,7 +48,6 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -59,7 +59,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.sqrt
 
 private data class LibraryEntry(val file: File, val kind: String)
 
@@ -97,6 +96,13 @@ class MainActivity : Activity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val bgExecutor = Executors.newFixedThreadPool(2) { r -> Thread(r, "ui-bg") }
 
+    /** Thumbnails and conversions ahead of time: never in the way of what the user waits for. */
+    private val idleExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "ui-idle").apply { priority = Thread.MIN_PRIORITY }
+    }
+    private lateinit var gifCache: MediaCache
+    private lateinit var pictureCache: MediaCache
+
     // ---- shell views ----
     private lateinit var overlayRoot: FrameLayout
     private lateinit var contentFrame: FrameLayout
@@ -131,7 +137,11 @@ class MainActivity : Activity() {
     // ---- connection state ----
     private var scanning = false
     private var connecting = false
-    private var userDisconnecting = false
+    private var pendingReconnect: String? = null
+    private var reconnectTries = 0
+    private val autoReconnectRunnable = Runnable {
+        prefs.getString("last_device_address", null)?.let { tryReconnect(it) }
+    }
     private var connectedName: String? = null
     private var deviceStatusDetail: String? = null
     private var deviceInfoSummary: String? = null
@@ -149,9 +159,23 @@ class MainActivity : Activity() {
     private var previewBitmap: Bitmap? = null
     private var gifBytes: ByteArray? = null
     private var gifSourceName: String? = null
-    private var gifFrameCount = 0
     private var gifFirstFrame: Bitmap? = null
-    private var gifPreviewBitmap: Bitmap? = null
+    private var gifInfo: String? = null
+    private var gifPreviewFrames: List<Pair<Bitmap, Int>> = emptyList()
+    @Volatile private var gifPreviewGeneration = 0
+    /** Which of the two was loaded last; alarms use that one. */
+    private var lastMediaIsGif = false
+    /** What the panel shows as far as we know, for the preview on Home. */
+    private var shownFrames: List<Pair<Bitmap, Int>> = emptyList()
+
+    /** One upload at a time; a second tap must not queue behind the first. */
+    private val uploadBusy = AtomicBoolean(false)
+    private var liveDrawBusy = false
+    private var systemInsets = Rect()
+    private var shownFontScale = 1f
+    private var shownDensity = 0
+    private var snackView: TextView? = null
+    private val hideSnackRunnable = Runnable { snackView?.visibility = View.GONE }
 
     private val chosenRgb = intArrayOf(255, 255, 255)
     private var flipped = false
@@ -208,31 +232,33 @@ class MainActivity : Activity() {
     private var cloudItems: List<CloudGallery.Item> = emptyList()
     private var cloudPageNumber = 1
     private var cloudTotalPages = 1
+    private var cloudTotalCount = 0
     private var cloudCategoryPos = 0
+    /** Identifies the newest page request; answers to older ones are only cached. */
+    private var cloudRequest = 0
     private var cloudFetching = false
     private var cloudAutoTried = false
     private var cloudAdapter: CloudAdapter? = null
-    private var cloudThumbGeneration = 0
+    @Volatile private var cloudThumbGeneration = 0
     private val cloudListCache = java.util.concurrent.ConcurrentHashMap<String, CloudGallery.Page>()
     private var cloudPrefetchStarted = false
     private var cloudViewerIndex = -1
     private var cloudViewerImage: ImageView? = null
     private var cloudViewerPlayRunnable: Runnable? = null
-    private val cloudViewerFrameCache = object : LruCache<Long, MutableList<Pair<Bitmap, Int>>>(8 * 1024) {
-        override fun sizeOf(key: Long, value: MutableList<Pair<Bitmap, Int>>): Int =
+    private val cloudViewerFrameCache = object : LruCache<Long, List<Pair<Bitmap, Int>>>(8 * 1024) {
+        override fun sizeOf(key: Long, value: List<Pair<Bitmap, Int>>): Int =
             (value.sumOf { it.first.byteCount } / 1024).coerceAtLeast(1)
     }
     private val cloudPrefetchExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "cloud-prefetch") }
     private val cloudThumbCache = object : LruCache<Long, Bitmap>(48 * 1024) {
         override fun sizeOf(key: Long, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
-    private val cloudRawCache = object : LruCache<Long, ByteArray>(4 * 1024 * 1024) {
+    private val cloudRawCache = object : LruCache<Long, ByteArray>(8 * 1024) {
         override fun sizeOf(key: Long, value: ByteArray): Int = (value.size / 1024).coerceAtLeast(1)
     }
     private val cloudPreviewExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "cloud-preview") }
 
     // ---- rhythm / player / mic ----
-    private var rhythmPreview: PanelPreviewView? = null
     private var playerTitleView: TextView? = null
     private var musicCountLabel: TextView? = null
     private var musicEmptyText: TextView? = null
@@ -245,24 +271,23 @@ class MainActivity : Activity() {
     private var playerTimeView: TextView? = null
     private var playerSeek: PixelSliderView? = null
     private var playerPlayButton: PixelButton? = null
-    private var mediaPlayer: MediaPlayer? = null
+    private lateinit var player: MusicPlayer
     private val playerHandler = Handler(Looper.getMainLooper())
     private var playerProgressRunnable: Runnable? = null
     private var micToggleRow: PixelToggleRow? = null
     private val micLevelBlocks = mutableListOf<View>()
     private var micSceneRow: PixelSliderRow? = null
     private var micSensRow: PixelSliderRow? = null
-    private var micRecord: AudioRecord? = null
-    @Volatile private var micRunning = false
+    private var micCapture: MicCapture? = null
+    private var micLevel = 1
     private val micSendBusy = AtomicBoolean(false)
 
     // ---- rhythm scenes (phone mic) ----
     private val rhythmSceneChips = mutableListOf<PixelChip>()
     private var spectrumPreview: SpectrumBarsView? = null
     /** false = level scenes (1..5), true = FFT spectrum scenes (0..4). */
-    private var rhythmUseSpectrum = false
-    private var rhythmScene = 0
-    private val fftPeak = FloatArray(1)
+    @Volatile private var rhythmUseSpectrum = false
+    @Volatile private var rhythmScene = 0
     /** While a track plays, the player's own audio drives the rhythm (not the mic). */
     private var playerVisualizer: PlayerVisualizer? = null
     @Volatile private var playerRhythmActive = false
@@ -324,8 +349,9 @@ class MainActivity : Activity() {
     private var alarmSourceLabel: TextView? = null
     private var alarmSlotSelector: PixelSelectorField? = null
     private var alarmSlotPos = 0
-    private var alarmHourRow: PixelSliderRow? = null
-    private var alarmMinRow: PixelSliderRow? = null
+    private var alarmTimeSelector: PixelSelectorField? = null
+    private var alarmHour = 7
+    private var alarmMinute = 30
     private val alarmWeekdayChips = mutableListOf<PixelChip>()
     private val alarmWeekdays = mutableSetOf<Int>()
     private var alarmRingSelector: PixelSelectorField? = null
@@ -345,27 +371,13 @@ class MainActivity : Activity() {
 
     private val bleListener = object : DisplayClient.Listener {
         override fun onStatus(message: String) {
-            when {
-                message.startsWith("Scanning") -> {
-                    scanning = true
-                    refreshConnectionUi()
-                }
-                message.startsWith("Scan finished") || message.startsWith("No display found") ||
-                    message.contains("Scan failed") || message.contains("Scan could not") ||
-                    message.contains("Scan registration") || message.contains("BLE scanning is not") -> {
-                    scanning = false
-                    if (!ble.isConnected) connecting = false
-                    refreshConnectionUi()
-                }
-                message.startsWith("Connecting to") || message.startsWith("Reconnecting to") ||
-                    message.startsWith("Retrying connection") || message.startsWith("Connected, discovering") ||
-                    message.contains("Connection failed") -> {
-                    connecting = !message.contains("Connection failed")
-                    scanning = false
-                    refreshConnectionUi()
-                }
-            }
             setStatus(message)
+        }
+
+        override fun onLinkState(scanning: Boolean, connecting: Boolean) {
+            this@MainActivity.scanning = scanning
+            this@MainActivity.connecting = connecting
+            refreshConnectionUi()
         }
 
         override fun onDevicesFound(devices: List<DisplayDevice>) {
@@ -373,6 +385,7 @@ class MainActivity : Activity() {
             deviceAdapter?.notifyDataSetChanged()
             homeEmptyText?.visibility = if (devices.isEmpty() && !ble.isConnected) View.VISIBLE else View.GONE
             homeDeviceList?.visibility = if (devices.isEmpty()) View.GONE else View.VISIBLE
+            fitDeviceList()
             if (devices.isNotEmpty()) {
                 setStatus("Found ${devices.size} display(s) — tap yours to connect.")
             }
@@ -384,6 +397,7 @@ class MainActivity : Activity() {
             connecting = false
             scanning = false
             ble.stopScan()
+            reconnectTries = 0
             deviceStatusDetail = "Connected"
             deviceInfoSummary = null
             if (!ble.isDemo) {
@@ -393,10 +407,12 @@ class MainActivity : Activity() {
                     .apply()
             }
             refreshConnectionUi()
+            if (player.isPlaying) startPlayerRhythm()
             setStatus("Connected to $name${if (ble.isDemo) " (demo)" else ""}. Reading device info…")
-            ble.io {
-                val info = ble.requestDeviceInfo()
-                if (!ble.isConnected) return@io
+            val client = ble
+            client.io {
+                val info = client.requestDeviceInfo()
+                if (!client.isConnected) return@io
                 runOnUiThread {
                     if (info != null) {
                         val sizeText = info.screenSize?.toString() ?: "type ${info.screenType}"
@@ -405,7 +421,7 @@ class MainActivity : Activity() {
                         deviceStatusDetail = if (info.passwordProtected) "Connected (password protected)" else "Connected"
                         deviceInfoSummary = "$sizeText · firmware ${info.firmwareVersion}"
                         if (panelSizeIndex() == 0 && info.screenSize != null) {
-                            settingsPanelSelector?.setValue("Auto — ${info.screenSize}")
+                            settingsPanelSelector?.setValue(panelSizeLabel(0))
                         }
                         setStatus("Connected: $sizeText, firmware ${info.firmwareVersion}")
                     } else {
@@ -414,22 +430,18 @@ class MainActivity : Activity() {
                         setStatus("Connected, but the device info did not answer — pick the panel size manually.")
                     }
                     refreshConnectionUi()
-                    schedulePreviewRefresh()
+                    onPanelSizeKnown()
                 }
             }
         }
 
-        override fun onDisconnected(reason: String) {
+        override fun onDisconnected(reason: String, wasConnected: Boolean) {
             connectedName = null
-            connecting = false
-            scanning = false
             deviceStatusDetail = null
             deviceInfoSummary = null
-            settingsValues["status"]?.text = "Not connected"
-            val intentional = userDisconnecting
-            userDisconnecting = false
             refreshConnectionUi()
-            if (!intentional) setStatus(reason)
+            setStatus(reason, KIND_ERROR)
+            scheduleAutoReconnect(wasConnected)
         }
     }
 
@@ -437,15 +449,33 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        @Suppress("DEPRECATION") // ignored from Android 15 on, where the bars are always transparent
         window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
         window.navigationBarColor = Color.TRANSPARENT
         prefs = getSharedPreferences("idotmatrix", MODE_PRIVATE)
-        PixelTheme.setDark(prefs.getBoolean("dark_theme", false))
+        gifCache = MediaCache(File(cacheDir, "gif-converted-v3"), 48L * 1024 * 1024)
+        pictureCache = MediaCache(File(cacheDir, "pic-converted-v3"), 24L * 1024 * 1024)
+        player = MusicPlayer(this, playerEvents)
+        idle { // caches of earlier versions, which nothing reads or limits any more
+            val current = setOf("gif-converted-v3", "pic-converted-v3", CLOUD_THUMB_DIR, "library-thumbs-v5")
+            cacheDir.listFiles()?.filter { dir ->
+                dir.isDirectory && dir.name !in current &&
+                    listOf("gif-", "pic-", "cloud-thumbs", "library-thumbs").any { dir.name.startsWith(it) }
+            }?.forEach { it.deleteRecursively() }
+        }
+        // follows the phone until the user picks a theme
+        PixelTheme.setDark(prefs.getBoolean("dark_theme", isSystemDark(resources.configuration)))
+        shownFontScale = resources.configuration.fontScale
+        shownDensity = resources.configuration.densityDpi
         applySystemUiTheme()
         loadSlotItems()
         // The panel cannot be queried for its power state; default to on (the
         // panels boot showing content) and remember what the app last set.
         powerOn = prefs.getBoolean("power_on", true)
+        flipped = prefs.getBoolean("flipped", false)
+        alarmHour = prefs.getInt("alarm_hour", 7).coerceIn(0, 23)
+        alarmMinute = prefs.getInt("alarm_minute", 30).coerceIn(0, 59)
         // Populate the library list at startup so slot thumbnails resolve even
         // when the user opens the Slots screen before ever visiting the Model tab.
         refreshLibrary()
@@ -457,19 +487,45 @@ class MainActivity : Activity() {
         ble = createDisplayClient(startInDemo)
         ble.listener = bleListener
 
+        buildShell()
+        val startTab = prefs.getInt("last_tab", 0).coerceIn(0, TAB_DEFS.size - 1)
+        showTab(startTab)
+        refreshConnectionUi()
+        mainHandler.postDelayed({
+            if (!updateAutoChecked) {
+                updateAutoChecked = true
+                checkForAppUpdate(silent = true)
+            }
+        }, 1500)
+
+        // Demo mode connects itself; a real display auto-reconnects only if enabled.
+        if (ble.isDemo) {
+            mainHandler.postDelayed({
+                if (ble.isDemo && !ble.isConnected && !scanning) {
+                    lastConnectAddress = null
+                    connectDevice(DemoDisplay.DEVICE)
+                }
+            }, 350)
+        } else if (prefs.getBoolean("auto_reconnect", false)) {
+            val addr = prefs.getString("last_device_address", null)
+            if (!addr.isNullOrBlank()) {
+                mainHandler.postDelayed({ tryReconnect(addr) }, 700)
+            }
+        }
+    }
+
+    /** Builds everything around the screens. Runs again when the theme changes. */
+    private fun buildShell() {
+        hotbarSlots.clear()
+        hotbarLabels.clear()
+        hotbarIcons.clear()
+        screensBuilt.clear()
         val shell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = StoneBackgroundDrawable(PixelTheme.dp(this@MainActivity, 18).toFloat())
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
-            // edge-to-edge on modern Android: keep content below the status bar
-            // and above the navigation/gesture bar.
-            val topInset = resources.getIdentifier("status_bar_height", "dimen", "android")
-                .let { if (it > 0) resources.getDimensionPixelSize(it) else 0 }
-            val bottomInset = resources.getIdentifier("navigation_bar_height", "dimen", "android")
-                .let { if (it > 0) resources.getDimensionPixelSize(it) else 0 }
-            setPadding(0, topInset, 0, bottomInset)
         }
 
         // header: back | large title | connection pill
@@ -547,6 +603,7 @@ class MainActivity : Activity() {
         progressContainer?.addView(progressView)
         val cancelButton = pixelButton(this, "Cancel", fill = PixelTheme.RED_DARK_FILL, snow = false, slim = true) {
             ble.cancelUpload()
+            progressLabelView?.text = "Cancelling…"
             setStatus("Cancelling upload…")
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -643,32 +700,80 @@ class MainActivity : Activity() {
             addView(shell)
             addView(overlayRoot)
         }
-        setContentView(root)
-
-        val startTab = prefs.getInt("last_tab", 0).coerceIn(0, TAB_DEFS.size - 1)
-        showTab(startTab)
-        refreshConnectionUi()
-        mainHandler.postDelayed({
-            if (!updateAutoChecked) {
-                updateAutoChecked = true
-                checkForAppUpdate(silent = true)
-            }
-        }, 1500)
-
-        // Demo mode connects itself; a real display auto-reconnects only if enabled.
-        if (ble.isDemo) {
-            mainHandler.postDelayed({
-                if (ble.isDemo && !ble.isConnected && !scanning) {
-                    lastConnectAddress = null
-                    connectDevice(DemoDisplay.DEVICE)
-                }
-            }, 350)
-        } else if (prefs.getBoolean("auto_reconnect", false)) {
-            val addr = prefs.getString("last_device_address", null)
-            if (!addr.isNullOrBlank()) {
-                mainHandler.postDelayed({ tryReconnect(addr) }, 700)
-            }
+        snackView = pixelText(this, "", 13f, Color.WHITE, bold = true).apply {
+            visibility = View.GONE
+            maxLines = 4
+            val p = PixelTheme.dp(this@MainActivity, 14)
+            setPadding(p, PixelTheme.dp(this@MainActivity, 10), p, PixelTheme.dp(this@MainActivity, 10))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            elevation = PixelTheme.dp(this@MainActivity, 4).toFloat()
+            setOnClickListener { visibility = View.GONE }
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+            )
         }
+        root.addView(snackView)
+        // Draws behind the system bars on every Android version and keeps the content clear of
+        // the bars, camera cutouts and the keyboard.
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            systemInsets = contentInsets(insets)
+            shell.setPadding(systemInsets.left, systemInsets.top, systemInsets.right, systemInsets.bottom)
+            placeSnack()
+            insets
+        }
+        setContentView(root)
+        root.requestApplyInsets()
+        pendingUpdateInfo?.let { showUpdateBanner(it) }
+    }
+
+    private fun contentInsets(insets: WindowInsets): Rect {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val i = insets.getInsets(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime()
+            )
+            return Rect(i.left, i.top, i.right, i.bottom)
+        }
+        @Suppress("DEPRECATION")
+        return Rect(
+            insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
+            insets.systemWindowInsetRight, insets.systemWindowInsetBottom,
+        )
+    }
+
+    private fun placeSnack() {
+        (snackView?.layoutParams as? FrameLayout.LayoutParams)?.let {
+            val side = PixelTheme.dp(this, 20)
+            it.setMargins(side, side, side, systemInsets.bottom + PixelTheme.dp(this, 72))
+            snackView?.layoutParams = it
+        }
+    }
+
+    /** A short message above the navigation bar: what a tap did, or why it did not work. */
+    private fun showSnack(message: String, error: Boolean) {
+        val view = snackView ?: return
+        view.text = message
+        view.background = GradientDrawable().apply {
+            cornerRadius = PixelTheme.dp(this@MainActivity, 14).toFloat()
+            setColor(if (error) Color.rgb(176, 48, 54) else Color.rgb(38, 52, 78))
+        }
+        placeSnack()
+        view.visibility = View.VISIBLE
+        mainHandler.removeCallbacks(hideSnackRunnable)
+        mainHandler.postDelayed(hideSnackRunnable, if (error) 5000L else 2200L)
+    }
+
+    private fun isSystemDark(config: Configuration): Boolean =
+        config.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+
+    /** The activity is not recreated (that would drop the connection), so sizes and colors follow here. */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val dark = prefs.getBoolean("dark_theme", isSystemDark(newConfig))
+        if (dark == PixelTheme.isDark && newConfig.fontScale == shownFontScale && newConfig.densityDpi == shownDensity) return
+        shownFontScale = newConfig.fontScale
+        shownDensity = newConfig.densityDpi
+        rebuildUi(dark)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -694,7 +799,6 @@ class MainActivity : Activity() {
         if (ble.isDemo) DemoDisplay.NAME to DemoDisplay.ADDRESS
         else prefs.getString("last_device_name", null) to prefs.getString("last_device_address", null)
 
-    /** Switches between the real BLE display and the simulated demo display. */
     /**
      * Switches between the real BLE client and the simulated demo display.
      * [persist] writes the choice as the default for future launches — only the
@@ -716,6 +820,12 @@ class MainActivity : Activity() {
             previous.shutdown()
         } catch (_: Exception) {
         }
+        // work queued on the old client is gone, and nobody else ends its progress bar
+        uploadBusy.set(false)
+        liveDrawBusy = false
+        micSendBusy.set(false)
+        endProgress()
+        cancelAutoReconnect()
         scanning = false
         connecting = false
         connectedName = null
@@ -746,19 +856,21 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         playerHandler.removeCallbacksAndMessages(null)
-        try {
-            mediaPlayer?.release()
-        } catch (_: Exception) {
-        }
-        mediaPlayer = null
         stopPlayerRhythm()
         stopMicRhythm(message = null)
-        bgExecutor.shutdownNow()
-        cloudPreviewExecutor.shutdownNow()
-        cloudPrefetchExecutor.shutdownNow()
+        player.release()
+        listOf(bgExecutor, idleExecutor, cloudPreviewExecutor, cloudPrefetchExecutor).forEach { it.shutdownNow() }
+        ble.listener = null
         ble.shutdown()
         super.onDestroy()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Android mutes the microphone of an app in the background anyway
+        stopMicRhythm(message = null)
     }
 
     override fun onResume() {
@@ -773,12 +885,14 @@ class MainActivity : Activity() {
         }
     }
 
+    @Deprecated("Deprecated in API 33, kept because the app has no AndroidX dependency")
     override fun onBackPressed() {
         if (overlayRoot.childCount > 0) {
             dismissOverlay()
             return
         }
         if (!goBack()) {
+            @Suppress("DEPRECATION")
             super.onBackPressed()
         }
     }
@@ -839,27 +953,34 @@ class MainActivity : Activity() {
         return view
     }
 
-    /** Light status/nav icons on the dark theme, dark icons on the light theme. */
+    /** Light status/nav icons on the dark theme, dark icons on the light theme; content behind the bars. */
+    @Suppress("DEPRECATION") // the replacement needs Android 11
     private fun applySystemUiTheme() {
-        val flags = if (PixelTheme.isDark) 0 else
-            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        var flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        if (!PixelTheme.isDark) {
+            flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
         window.decorView.systemUiVisibility = flags
     }
 
-    /** Applies a theme change live by rebuilding every cached screen in place. */
+    /**
+     * Rebuilds the interface in the new colors. The builders read the values of the views they
+     * replace, so nothing the user entered is lost, and the page stays where it was scrolled to.
+     */
     private fun applyTheme(dark: Boolean) {
-        PixelTheme.setDark(dark)
         prefs.edit().putBoolean("dark_theme", dark).apply()
+        rebuildUi(dark)
+    }
+
+    private fun rebuildUi(dark: Boolean) {
+        val scrollY = (screensBuilt[screenStack.last()] as? ScrollView)?.scrollY ?: 0
+        PixelTheme.setDark(dark)
         applySystemUiTheme()
-        headerTitleView?.setTextColor(PixelTheme.TEXT)
-        hotbar?.background = PixelBevelDrawable(PixelTheme.PANEL)
-        updateHotbar()
-        progressContainer?.background = PixelBevelDrawable(PixelTheme.PANEL)
-        progressLabelView?.setTextColor(PixelTheme.ACCENT)
-        screensBuilt.values.forEach { contentFrame.removeView(it) }
-        screensBuilt.clear()
+        buildShell()
         displayCurrent()
         refreshConnectionUi()
+        (screensBuilt[screenStack.last()] as? ScrollView)?.let { page -> page.post { page.scrollTo(0, scrollY) } }
     }
 
     private fun updateHotbar() {
@@ -881,6 +1002,10 @@ class MainActivity : Activity() {
             SCREEN_MODEL -> refreshLibrary()
             SCREEN_GRAFFITI -> ensureDrawingSize()
             SCREEN_ALARMS -> alarmSourceLabel?.text = alarmSourceText()
+            SCREEN_MAINTENANCE -> {
+                settingsDiagnosticsText?.text = recentLogText()
+                refreshCloudCacheSummary()
+            }
             SCREEN_SETTINGS -> {
                 settingsValues["panel"]?.text = currentScreenSize().toString()
                 settingsDiagnosticsText?.text = recentLogText()
@@ -911,33 +1036,28 @@ class MainActivity : Activity() {
 
     private fun setStatus(message: String, forceKind: Int = KIND_AUTO) {
         runOnUiThread {
+            if (isDestroyed) return@runOnUiThread
             val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
             synchronized(logEntries) {
                 logEntries.add("[$time] $message")
                 while (logEntries.size > 120) logEntries.removeAt(0)
             }
             val kind = if (forceKind != KIND_AUTO) forceKind else classify(message)
-            if (kind == KIND_ERROR) {
-                Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
-            }
+            if (kind == KIND_ERROR || kind == KIND_SUCCESS) showSnack(message, error = kind == KIND_ERROR)
             settingsDiagnosticsText?.text = recentLogText()
         }
     }
 
+    /** Which messages are worth interrupting for. Callers that know better pass the kind themselves. */
     private fun classify(message: String): Int {
         val m = message.lowercase(Locale.ROOT)
         return when {
-            m.contains("fail") || m.contains("error") || m.contains("denied") ||
-                m.contains("not connected") || m.contains("no acknowledgement") ||
-                m.contains("rejected") || m.contains("timed out") || m.contains("could not") ||
-                m.contains("not found") || m.contains("no display") || m.contains("cancelled") ||
-                m.contains("is off") -> KIND_ERROR
-            m.contains("connecting") || m.contains("scanning") || m.contains("loading") ||
-                m.contains("fetching") || m.contains("downloading") || m.contains("sending") ||
-                m.contains("reading") -> KIND_PROGRESS
-            m.contains("sent") || m.contains("connected") || m.contains("loaded") ||
-                m.contains("saved") || m.contains("granted") || m.contains("started") ||
-                m.contains("found") || m.contains("deleted") -> KIND_SUCCESS
+            listOf(
+                "fail", "error", "denied", "not connected", "rejected", "refused", "timed out", "could not",
+                "not found", "no display", "is off", "not supported", "not available", "missing", " first.",
+            ).any { m.contains(it) } -> KIND_ERROR
+            listOf("sent.", "shown.", "saved ", "added ", "deleted ", "cleared.", "copied.", "alarm set", "screen o")
+                .any { m.contains(it) } -> KIND_SUCCESS
             else -> KIND_INFO
         }
     }
@@ -963,8 +1083,8 @@ class MainActivity : Activity() {
         runOnUiThread {
             val fraction = if (total <= 0) 0f else done.toFloat() / total.toFloat()
             progressView?.fraction = fraction
-            progressLabelView?.text = "$progressLabelBase — $done/$total chunks"
-            listOfNotNull(homePreview, rhythmPreview, picPreview, gifPreview).forEach { it.setProgress(fraction) }
+            progressLabelView?.text = "$progressLabelBase — ${(fraction * 100).toInt()}%"
+            listOfNotNull(homePreview, picPreview, gifPreview).forEach { it.setProgress(fraction) }
         }
     }
 
@@ -972,11 +1092,9 @@ class MainActivity : Activity() {
         runOnUiThread {
             progressContainer?.visibility = View.GONE
             progressView?.fraction = -1f
-            listOfNotNull(homePreview, rhythmPreview, picPreview, gifPreview).forEach { it.setProgress(-1f) }
+            listOfNotNull(homePreview, picPreview, gifPreview).forEach { it.setProgress(-1f) }
         }
     }
-
-    // ------------------------------------------------------------------ dialogs
 
     // ------------------------------------------------------------------ app update
 
@@ -1055,8 +1173,7 @@ class MainActivity : Activity() {
                 result.onSuccess { info ->
                     pendingUpdateInfo = info
                     if (info != null) {
-                        updateBanner?.visibility = View.VISIBLE
-                        updateBannerText?.text = "Version ${info.versionName} available"
+                        showUpdateBanner(info)
                         updateStatusView?.text = "Update ${info.versionName} available"
                     } else {
                         updateBanner?.visibility = View.GONE
@@ -1067,6 +1184,11 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    private fun showUpdateBanner(info: AppUpdate.Info) {
+        updateBanner?.visibility = View.VISIBLE
+        updateBannerText?.text = "Version ${info.versionName} available"
     }
 
     private fun promptUpdate(info: AppUpdate.Info) {
@@ -1090,10 +1212,12 @@ class MainActivity : Activity() {
     private fun downloadAndInstallUpdate(info: AppUpdate.Info) {
         if (updateDownloading) return
         updateDownloading = true
-        val dest = File(File(cacheDir, "updates"), "idotmatrix-${info.versionName}.apk")
+        val folder = File(cacheDir, "updates")
+        val dest = File(folder, "idotmatrix-${sanitizeFileName(info.versionName)}.apk")
         beginProgress("Downloading update ${info.versionName}…", cancellable = false)
         bg {
             try {
+                folder.listFiles()?.forEach { it.delete() } // downloads of earlier updates
                 val sha = AppUpdate.download(info.apkUrl, dest) { pct ->
                     if (pct >= 0) runOnUiThread { updateProgress(pct, 100) }
                 }
@@ -1103,16 +1227,16 @@ class MainActivity : Activity() {
                     runOnUiThread {
                         endProgress()
                         updateDownloading = false
-                        setStatus("Update checksum mismatch — download discarded.")
+                        setStatus("Update failed: the download is damaged. Try again.")
                     }
                     return@bg
                 }
-                if (!updateApkMatchesInstalledSignature(dest)) {
+                if (!isUpdateOfThisApp(dest)) {
                     dest.delete()
                     runOnUiThread {
                         endProgress()
                         updateDownloading = false
-                        setStatus("Update rejected: signed with a different key. Install it manually from the release page.")
+                        setStatus("Update rejected: it is signed with a different key. Install it manually from the release page.")
                     }
                     return@bg
                 }
@@ -1132,7 +1256,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun updateApkMatchesInstalledSignature(apk: File): Boolean {
+    /** Same app and same signing key: anything else would be refused by the installer, or not be ours. */
+    private fun isUpdateOfThisApp(apk: File): Boolean {
         return try {
             val flags = if (Build.VERSION.SDK_INT >= 28) {
                 PackageManager.GET_SIGNING_CERTIFICATES
@@ -1140,6 +1265,7 @@ class MainActivity : Activity() {
                 @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES
             }
             val archive = packageManager.getPackageArchiveInfo(apk.absolutePath, flags) ?: return false
+            if (archive.packageName != packageName) return false
             val installed = packageManager.getPackageInfo(packageName, flags)
             val archiveSigners = if (Build.VERSION.SDK_INT >= 28) {
                 archive.signingInfo?.apkContentsSigners
@@ -1189,8 +1315,11 @@ class MainActivity : Activity() {
         }
     }
 
+    // ------------------------------------------------------------------ dialogs
+
     private fun dismissOverlay() {
         stopCloudViewerAnimation()
+        cloudViewerImage = null
         overlayRoot.removeAllViews()
     }
 
@@ -1206,16 +1335,21 @@ class MainActivity : Activity() {
         }
         val holder = FrameLayout(this).apply {
             val p = PixelTheme.dp(this@MainActivity, 18)
-            setPadding(p, p, p, p)
+            setPadding(p + systemInsets.left, p + systemInsets.top, p + systemInsets.right, p + systemInsets.bottom)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
         panel.isClickable = true
-        panel.layoutParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
-        )
-        holder.addView(panel)
+        // long lists (the 12 slots) do not fit on small phones or with large fonts
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+            )
+            addView(panel, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        holder.addView(scroll)
         dim.addView(holder)
         overlayRoot.addView(dim)
     }
@@ -1288,9 +1422,21 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ prefs & sizes
 
-    private fun panelSizeIndex(): Int = prefs.getInt("panel_size", 1)
+    private fun panelSizeIndex(): Int = prefs.getInt("panel_size", 0)
 
-    private fun panelSizeLabel(index: Int): String = PANEL_SIZE_OPTIONS[index.coerceIn(0, PANEL_SIZE_OPTIONS.lastIndex)]
+    private fun panelSizeLabel(index: Int): String {
+        val detected = ble.discoveredScreenSize
+        return if (index == 0 && detected != null) "Auto — $detected"
+        else PANEL_SIZE_OPTIONS[index.coerceIn(0, PANEL_SIZE_OPTIONS.lastIndex)]
+    }
+
+    /** The panel size may have changed: everything that was made for the old one is stale. */
+    private fun onPanelSizeKnown() {
+        settingsValues["panel"]?.text = currentScreenSize().toString()
+        schedulePreviewRefresh()
+        refreshGifPreview()
+        ensureDrawingSize()
+    }
 
     private fun currentScreenSize(): Protocol.ScreenSize {
         return when (panelSizeIndex()) {
@@ -1346,12 +1492,14 @@ class MainActivity : Activity() {
                 else -> "OFFLINE"
             }
             pillTextView?.setTextColor(dotColor)
-            listOfNotNull(homePreview, rhythmPreview, picPreview, gifPreview).forEach { it.setConnected(connected) }
+            listOfNotNull(homePreview, picPreview, gifPreview).forEach { it.setConnected(connected) }
             val scanLabel = if (scanning) "Stop scan" else "Scan for displays"
             homeScanButton?.text = scanLabel
             // Scanning while connected is pointless and made the button/state contradictory.
             homeScanButton?.visibility = if (connected) View.GONE else View.VISIBLE
             settingsDemoToggle?.checked = demo
+            homeEmptyText?.visibility = if (!connected && deviceObjects.isEmpty()) View.VISIBLE else View.GONE
+            homeEmptyText?.text = if (scanning) "Looking for displays…" else "No displays yet — tap Scan."
             homeDisconnectButton?.visibility = if (connected) View.VISIBLE else View.GONE
             val (lastName, lastAddr) = rememberedDevice()
             val canReconnect = !connected && !busy && !lastAddr.isNullOrBlank()
@@ -1379,6 +1527,7 @@ class MainActivity : Activity() {
         if (device.address == lastConnectAddress && now - lastConnectMs < 3000 && connecting) return
         lastConnectAddress = device.address
         lastConnectMs = now
+        cancelAutoReconnect()
         connecting = true
         scanning = false
         deviceStatusDetail = null
@@ -1405,10 +1554,12 @@ class MainActivity : Activity() {
             return
         }
         if (!ble.isBluetoothEnabled) {
-            setStatus("Bluetooth is off — turn it on, then reconnect.")
+            askToEnableBluetooth()
             return
         }
+        pendingReconnect = address // continues when the permission dialog is answered
         if (!ensureBlePermissions()) return
+        pendingReconnect = null
         val name = prefs.getString("last_device_name", null)
         val device = DisplayDevice(address, name)
         connecting = true
@@ -1422,7 +1573,7 @@ class MainActivity : Activity() {
     /** Explicit user disconnect: clears status and remembered intent so auto-retry never fights it. */
     private fun disconnectFromDevice() {
         val name = connectedName
-        userDisconnecting = true
+        cancelAutoReconnect()
         ble.disconnect()
         connectedName = null
         connecting = false
@@ -1436,15 +1587,60 @@ class MainActivity : Activity() {
         setStatus("Disconnected from ${name ?: "the display"}.")
     }
 
+    /** After a lost connection (not after a wanted disconnect) tries again, less and less often. */
+    private fun scheduleAutoReconnect(wasConnected: Boolean) {
+        if (ble.isDemo || !prefs.getBoolean("auto_reconnect", false)) return
+        if (!wasConnected && reconnectTries == 0) return // the user's own attempt failed, they decide
+        if (reconnectTries >= RECONNECT_DELAYS_MS.size || !ble.isBluetoothEnabled) {
+            reconnectTries = 0
+            return
+        }
+        val delay = RECONNECT_DELAYS_MS[reconnectTries++]
+        setStatus("Trying to reconnect in ${delay / 1000} s…")
+        mainHandler.removeCallbacks(autoReconnectRunnable)
+        mainHandler.postDelayed(autoReconnectRunnable, delay)
+    }
+
+    private fun cancelAutoReconnect() {
+        reconnectTries = 0
+        mainHandler.removeCallbacks(autoReconnectRunnable)
+    }
+
+    @SuppressLint("MissingPermission") // ensureBlePermissions is the check
+    private fun askToEnableBluetooth() {
+        // the system dialog itself needs the "Nearby devices" permission since Android 12
+        if (!ensureBlePermissions()) return
+        try {
+            startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+        } catch (_: Exception) {
+            setStatus("Bluetooth is off — turn it on, then try again.")
+        }
+    }
+
     // ------------------------------------------------------------------ background helpers
 
-    private fun bg(task: () -> Unit) {
-        bgExecutor.execute {
-            try {
-                task()
-            } catch (e: Exception) {
-                setStatus("Error: ${e.message ?: e.javaClass.simpleName}")
+    private fun bg(task: () -> Unit) = runOn(bgExecutor, task)
+
+    /** Work nobody waits for: failures only go to the log. */
+    private fun idle(task: () -> Unit) = runOn(idleExecutor) {
+        try {
+            task()
+        } catch (e: Exception) {
+            setStatus("Background work skipped: ${e.message ?: e.javaClass.simpleName}", KIND_INFO)
+        }
+    }
+
+    private fun runOn(executor: java.util.concurrent.Executor, task: () -> Unit) {
+        try {
+            executor.execute {
+                try {
+                    task()
+                } catch (e: Exception) {
+                    if (!isDestroyed) setStatus("Error: ${e.message ?: e.javaClass.simpleName}")
+                }
             }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            // the activity is closing
         }
     }
 
@@ -1456,14 +1652,95 @@ class MainActivity : Activity() {
         return true
     }
 
-    private fun sendCommandUi(data: ByteArray, successMessage: String) {
-        if (!requireConnected()) return
-        ble.io {
+    /** Sends a command. [onSent] runs on the main thread once the panel has it. */
+    private fun sendCommandUi(data: ByteArray, successMessage: String, onSent: () -> Unit = {}): Boolean {
+        if (!requireConnected()) return false
+        val client = ble
+        client.io {
             try {
-                val ok = ble.sendCommand(data)
-                setStatus(if (ok) successMessage else "$successMessage (display did not ack — it may still have applied it)")
+                if (client.sendCommand(data)) {
+                    setStatus(successMessage)
+                    runOnUiThread(onSent)
+                } else {
+                    setStatus("The display did not confirm that — it may have failed.")
+                }
             } catch (e: Exception) {
                 setStatus("Send failed: ${e.message}")
+            }
+        }
+        return true
+    }
+
+    private class CancelledException : Exception()
+
+    /** A prepared upload: [send] runs on the BLE thread, [frames] is what the panel shows afterwards. */
+    private class Upload(
+        val success: String,
+        val frames: List<Pair<Bitmap, Int>> = emptyList(),
+        val send: (DisplayClient) -> Boolean,
+    )
+
+    private fun packetUpload(
+        packets: List<List<ByteArray>>, success: String, frames: List<Pair<Bitmap, Int>> = emptyList(),
+        before: (DisplayClient) -> Unit = {},
+    ) = Upload(success, frames) { client ->
+        updateProgress(0, packets.size)
+        before(client)
+        client.sendUploadPackets(packets) { done, total -> updateProgress(done, total) }
+    }
+
+    /**
+     * The way every picture, animation, text and alarm takes to the panel: [prepare] converts on
+     * a background thread, then the BLE thread sends. Cancel works during both. [onSuccess] runs
+     * on the main thread, only when the panel confirmed the upload.
+     */
+    private fun startUpload(label: String, prepare: () -> Upload, onSuccess: () -> Unit) {
+        if (!requireConnected()) return
+        if (!uploadBusy.compareAndSet(false, true)) {
+            setStatus("Something is still being sent — wait for it, or tap Cancel first.")
+            return
+        }
+        val client = ble
+        client.prepareUpload()
+        beginProgress(label)
+        fun finish(message: String, kind: Int) {
+            if (client !== ble) return // demo mode was switched meanwhile, which already cleaned up
+            uploadBusy.set(false)
+            endProgress()
+            setStatus(message, kind)
+        }
+        fun guarded(step: () -> Unit) {
+            try {
+                step()
+            } catch (_: CancelledException) {
+                finish("Sending cancelled.", KIND_INFO)
+            } catch (e: Exception) {
+                finish("$label failed: ${e.message ?: e.javaClass.simpleName}", KIND_ERROR)
+            }
+        }
+        bg {
+            guarded {
+                val upload = prepare()
+                val queued = client.io {
+                    guarded {
+                        if (client.uploadCancelled) throw CancelledException()
+                        if (upload.send(client)) {
+                            finish(upload.success, KIND_SUCCESS)
+                            runOnUiThread {
+                                if (upload.frames.isNotEmpty()) {
+                                    shownFrames = upload.frames
+                                    homePreview?.setFrames(shownFrames)
+                                }
+                                onSuccess()
+                            }
+                        } else if (client.uploadCancelled) {
+                            throw CancelledException()
+                        } else {
+                            finish("$label failed — the display did not confirm it.", KIND_ERROR)
+                        }
+                    }
+                }
+                if (!queued) finish("Not connected — scan and connect first.", KIND_ERROR)
             }
         }
     }
@@ -1484,16 +1761,62 @@ class MainActivity : Activity() {
 
     private val autoResendRunnable = Runnable {
         val action = resendLast ?: return@Runnable
-        if (ble.isConnected) {
-            setStatus("Applying the new color balancing…")
-            action()
+        if (!ble.isConnected) return@Runnable
+        if (uploadBusy.get()) { // comes back when the running upload is through
+            scheduleAutoResend()
+            return@Runnable
         }
+        setStatus("Applying the new color balancing…")
+        action()
     }
 
-    /** Live draw: send the canvas after each finished stroke (when enabled + connected). */
+    /** Live draw: send what changed after each finished stroke (when enabled + connected). */
     private fun maybeAutoSendDrawing() {
-        if (!(liveDrawToggle?.checked ?: true) || !ble.isConnected) return
-        sendDrawing(auto = true)
+        if (!(liveDrawToggle?.checked ?: true) || !ble.isConnected || liveDrawBusy) return
+        val view = drawingView ?: return
+        if (!view.hasUnsent) return
+        val pixels = view.takeUnsent(everything = false)
+        liveDrawBusy = true
+        val client = ble
+        val queued = client.io {
+            val ok = try {
+                sendPixels(client, pixels, cancellable = false) { }
+            } catch (_: Exception) {
+                false
+            }
+            runOnUiThread {
+                if (client !== ble) return@runOnUiThread
+                liveDrawBusy = false
+                if (ok) {
+                    resendLast = { sendDrawing() }
+                    maybeAutoSendDrawing() // strokes made in the meantime
+                } else {
+                    view.markUnsent(pixels.values.flatten())
+                    setStatus("A stroke could not be sent.")
+                }
+            }
+        }
+        if (!queued) liveDrawBusy = false
+    }
+
+    /** Runs on the BLE thread. One command carries one color. */
+    private fun sendPixels(
+        client: DisplayClient, byColor: Map<Int, List<Pair<Int, Int>>>, cancellable: Boolean, onProgress: (Int) -> Unit,
+    ): Boolean {
+        val perCommand = Protocol.graffitiPixelsPerCommand(client.blePacketSize)
+        var sent = 0
+        for ((color, pixels) in byColor) {
+            for (part in pixels.chunked(perCommand)) {
+                if (cancellable && client.uploadCancelled) return false
+                val command = Protocol.graffitiCommands(
+                    Color.red(color), Color.green(color), Color.blue(color), part, perCommand,
+                ).single()
+                if (!client.sendCommand(command)) return false
+                sent += part.size
+                onProgress(sent)
+            }
+        }
+        return true
     }
 
     private fun scheduleAutoResend() {
@@ -1506,39 +1829,18 @@ class MainActivity : Activity() {
      *  450 ms later finds it in the cache (or shares the conversion via the
      *  in-flight key if it is still running). */
     private fun prewarmForBalanceChange() {
-        try {
-            val sz = currentScreenSize()
-            val correction = getCorrection()
-            val gif = gifBytes
-            if (gif != null) {
-                val mode = fitMode(gifFitPos)
-                val nearest = gifPixelToggle?.checked ?: true
-                val name = gifSourceName
-                bg {
-                    try {
-                        convertGifCached(gif, name, sz.width, sz.height, mode, nearest, correction)
-                    } catch (_: Exception) {
-                    }
-                }
-                return
-            }
-            val name = sourceName
-            if (name != null && name.indexOf('/') < 0) {
-                val mode = fitMode(picFitPos)
-                val nearest = picPixelToggle?.checked ?: false
-                val asPng = picPngToggle?.checked ?: false
-                val file = File(libraryDir(), name)
-                if (file.isFile) {
-                    bg {
-                        try {
-                            convertPictureCached(file, sz.width, sz.height, mode, nearest, correction, asPng)
-                        } catch (_: Exception) {
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        }
+        val gif = gifBytes
+        if (lastMediaIsGif && gif != null) prewarmGif(gif)
+        else sourceName?.let { File(libraryDir(), it) }?.takeIf { it.isFile }?.let { preprocessLibraryFile(it) }
+    }
+
+    /** Converts with the current settings, so that Send only has to send. */
+    private fun prewarmGif(bytes: ByteArray) {
+        val size = currentScreenSize()
+        val mode = fitMode(gifFitPos)
+        val nearest = gifPixelToggle?.checked ?: true
+        val correction = getCorrection()
+        idle { convertGifCached(bytes, size.width, size.height, mode, nearest, correction) }
     }
 
     private fun schedulePreviewRefresh() {
@@ -1553,16 +1855,10 @@ class MainActivity : Activity() {
         val mode = fitMode(picFitPos)
         val nearest = picPixelToggle?.checked ?: false
         bg {
-            try {
-                val corrected = ImageConverter.correctedBitmap(src, size.width, size.height, mode, nearest, correction)
-                runOnUiThread {
-                    previewBitmap?.recycle()
-                    previewBitmap = corrected
-                    picPreview?.setBitmap(corrected)
-                    homePreview?.setBitmap(corrected)
-                    rhythmPreview?.setBitmap(corrected)
-                }
-            } catch (_: Exception) {
+            val corrected = ImageConverter.correctedBitmap(src, size.width, size.height, mode, nearest, correction)
+            runOnUiThread {
+                previewBitmap = corrected
+                picPreview?.setBitmap(corrected)
             }
         }
     }
@@ -1707,6 +2003,7 @@ class MainActivity : Activity() {
         val row = horizontalRow(this, 6)
         parent.addView(row)
         val labels = listOf("Fit", "Fill", "Stretch")
+        chips.clear()
         for ((index, label) in labels.withIndex()) {
             val chip = PixelChip(this, label) {
                 if (isGif) {
@@ -1728,7 +2025,7 @@ class MainActivity : Activity() {
     private fun quickTile(row: LinearLayout, icon: String, label: String, onClick: () -> Unit) {
         val tile = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+            gravity = Gravity.CENTER
             background = pixelBevelStateList(PixelTheme.PANEL_DARK, snow = false, snowSeed = nextSnowSeed())
             val hp = PixelTheme.dp(this@MainActivity, 6)
             val vp = PixelTheme.dp(this@MainActivity, 9)
@@ -1776,6 +2073,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(
                 PixelTheme.dp(this@MainActivity, 96), PixelTheme.dp(this@MainActivity, 96)
             )
+            setFrames(shownFrames)
         }
         heroRow.addView(homePreview)
         val info = LinearLayout(this).apply {
@@ -1804,12 +2102,10 @@ class MainActivity : Activity() {
             )
         }
         info.addView(homeDeviceSub)
-        val powerRow = PixelToggleRow(this, "Power", powerOn) { on ->
+        info.addView(panelToggle("Power", powerOn, { Protocol.screenOnOffCommand(it) }, "Screen on.", "Screen off.") { on ->
             powerOn = on
             prefs.edit().putBoolean("power_on", on).apply()
-            sendCommandUi(Protocol.screenOnOffCommand(on), if (on) "Screen on." else "Screen off.")
-        }
-        info.addView(powerRow)
+        })
         // quick actions grid (first thing below the compact hero)
         page.addView(sectionHeader(this, "Quick actions"))
         val gridCard = pixelCard(this)
@@ -1878,8 +2174,33 @@ class MainActivity : Activity() {
         if (deviceObjects.isNotEmpty()) {
             homeEmptyText?.visibility = View.GONE
             homeDeviceList?.visibility = View.VISIBLE
+            fitDeviceList()
         }
         return scroll
+    }
+
+    /**
+     * A switch that mirrors something on the panel: it only stays flipped, and [onApplied] is
+     * only called, when the panel was told.
+     */
+    private fun panelToggle(
+        label: String, initial: Boolean, command: (Boolean) -> ByteArray,
+        onMessage: String, offMessage: String, onApplied: (Boolean) -> Unit,
+    ): PixelToggleRow {
+        lateinit var row: PixelToggleRow
+        row = PixelToggleRow(this, label, initial) { on ->
+            val queued = sendCommandUi(command(on), if (on) onMessage else offMessage) { onApplied(on) }
+            if (!queued) row.checked = !on
+        }
+        return row
+    }
+
+    /** Every found display is visible; the page scrolls, not a small list inside it. */
+    private fun fitDeviceList() {
+        val list = homeDeviceList ?: return
+        list.layoutParams = list.layoutParams.apply {
+            height = PixelTheme.dp(this@MainActivity, 66) * deviceObjects.size.coerceIn(1, 6)
+        }
     }
 
     private fun toggleScan() {
@@ -1896,7 +2217,7 @@ class MainActivity : Activity() {
                 ble.startScan()
             }
             !ble.isBluetoothAvailable -> setStatus("Bluetooth LE is not available on this device.")
-            !ble.isBluetoothEnabled -> setStatus("Bluetooth is off — turn it on, then scan again.")
+            !ble.isBluetoothEnabled -> askToEnableBluetooth()
             else -> {
                 pendingScan = true
                 if (ensureBlePermissions()) {
@@ -1923,6 +2244,7 @@ class MainActivity : Activity() {
         val chipRow = horizontalRow(this, 0)
         root.addView(chipRow)
         val filters = listOf("ALL" to "All", "PICTURE" to "Pics", "GIF" to "GIFs", "DRAWING" to "Draw", "AUDIO" to "Audio")
+        libraryChips.clear()
         for ((key, label) in filters) {
             val chip = PixelChip(this, label) { }
             chip.setOnClickListener {
@@ -1961,7 +2283,7 @@ class MainActivity : Activity() {
             }
         }
         listBox.addView(libraryGrid)
-        libraryEmptyText = pixelText(this, "No items yet — add a picture or GIF.", 12.5f, PixelTheme.TEXT_DIM).apply {
+        libraryEmptyText = pixelText(this, "Nothing here yet — add a picture or GIF, or save one from Cloud.", 12.5f, PixelTheme.TEXT_DIM).apply {
             gravity = Gravity.CENTER
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
@@ -1969,6 +2291,7 @@ class MainActivity : Activity() {
         }
         listBox.addView(libraryEmptyText)
         root.addView(listBox)
+        applyLibraryFilter()
         return root
     }
 
@@ -1990,6 +2313,7 @@ class MainActivity : Activity() {
         }
         val chipRow = horizontalRow(this, 0)
         root.addView(chipRow)
+        cloudChips.clear()
         for ((index, category) in CloudGallery.CATEGORIES.withIndex()) {
             val chip = PixelChip(this, category.second) {
                 cloudCategoryPos = index
@@ -2013,12 +2337,12 @@ class MainActivity : Activity() {
             if (cloudPageNumber > 1) fetchCloudPage(cloudPageNumber - 1)
         })
         val refresh = pixelIconButton(this, "refresh", "Refresh cloud gallery", sizeDp = 32) {
-            fetchCloudPage(cloudPageNumber)
+            fetchCloudPage(cloudPageNumber, reload = true)
         }
         navRow.addView(refresh, LinearLayout.LayoutParams(
             PixelTheme.dp(this@MainActivity, 32), PixelTheme.dp(this@MainActivity, 32)
         ).apply { leftMargin = PixelTheme.dp(this@MainActivity, 3) })
-        cloudPageLabel = pixelText(this, "", 11.5f, PixelTheme.TEXT_MUTED, bold = true).apply {
+        cloudPageLabel = pixelText(this, cloudPageText(), 11.5f, PixelTheme.TEXT_MUTED, bold = true).apply {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -2040,9 +2364,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
-            setOnItemClickListener { _, _, position, _ ->
-                cloudItems.getOrNull(position)?.let { showCloudItemActions(it) }
-            }
+            setOnItemClickListener { _, _, position, _ -> showCloudItemViewer(position) }
         }
         root.addView(cloudGridView)
         return root
@@ -2051,7 +2373,6 @@ class MainActivity : Activity() {
     // ---- Rhythm ----
 
     private fun buildRhythm(): View {
-        rhythmPreview = null // the Audio tab shows live mic levels, not the last picture
         val (scroll, page) = scrollPage()
 
         page.addView(sectionHeader(this, "Music player"))
@@ -2080,8 +2401,8 @@ class MainActivity : Activity() {
                 leftMargin = PixelTheme.dp(this@MainActivity, 10)
             }
         }
-        playerTitleView = pixelText(this, "No track chosen", 15f, PixelTheme.TEXT, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-        playerSubView = pixelText(this, "Choose a music file to play it on this phone.", 12f, PixelTheme.TEXT_MUTED).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        playerTitleView = pixelText(this, player.title ?: "No track chosen", 15f, PixelTheme.TEXT, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        playerSubView = pixelText(this, player.artist.ifBlank { "Choose a track below, or add a file." }, 12f, PixelTheme.TEXT_MUTED).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
         texts.addView(playerTitleView)
         texts.addView(playerSubView)
         infoRow.addView(texts)
@@ -2089,20 +2410,16 @@ class MainActivity : Activity() {
 
         playerSeek = PixelSliderView(this).apply {
             minValue = 0
-            maxValue = 0
+            maxValue = player.durationMs
+            contentDescription = "Position in the track"
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 32)
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
             onChanged = { v -> playerTimeView?.text = timeLabel(v, maxValue) }
-            onStop = { v ->
-                try {
-                    mediaPlayer?.seekTo(v)
-                } catch (_: Exception) {
-                }
-            }
+            onStop = { v -> player.seekTo(v) }
         }
         playerCard.addView(playerSeek)
-        playerTimeView = pixelText(this, "00:00 / 00:00", 12f, PixelTheme.AQUA, bold = true).apply {
+        playerTimeView = pixelText(this, timeLabel(player.positionMs, player.durationMs), 12f, PixelTheme.AQUA, bold = true).apply {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -2110,20 +2427,21 @@ class MainActivity : Activity() {
         }
         playerCard.addView(playerTimeView)
         val playerRow = horizontalRow(this, 2).also { playerCard.addView(it) }
-        playerPlayButton = stackedButton(playerRow, this, "Play", fill = PixelTheme.GREEN_DARK, weight = 1f) { togglePlayPause() }
+        playerPlayButton = stackedButton(playerRow, this, if (player.isPlaying) "Pause" else "Play", fill = PixelTheme.GREEN_DARK, weight = 1f) { togglePlayPause() }
         stackedButton(playerRow, this, "Stop", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { stopPlayer() }
         stackedButton(playerRow, this, "Add file", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { launchAudioPicker() }
 
         page.addView(sectionHeader(this, "Device music"))
         val musicCard = pixelCard(this)
         page.addView(musicCard)
-        musicCountLabel = pixelText(this, "Looking for music…", 12f, PixelTheme.AQUA, bold = true)
+        musicCountLabel = pixelText(this, if (deviceTracks.isEmpty()) "Looking for music…" else trackCountText(), 12f, PixelTheme.AQUA, bold = true)
         musicCard.addView(musicCountLabel)
         musicEmptyText = pixelText(this, "No music found on this phone yet.", 12.5f, PixelTheme.TEXT_DIM).apply {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
+            visibility = View.GONE // only once the phone was searched
         }
         musicCard.addView(musicEmptyText)
         val musicBox = FrameLayout(this).apply {
@@ -2137,6 +2455,7 @@ class MainActivity : Activity() {
             divider = null
             dividerHeight = 0
             selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+            isNestedScrollingEnabled = true // it scrolls inside a scrolling page
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
@@ -2144,11 +2463,12 @@ class MainActivity : Activity() {
         }
         musicBox.addView(musicListView)
         musicCard.addView(musicBox)
+        fitMusicList()
 
         page.addView(sectionHeader(this, "Microphone"))
         val micCard = pixelCard(this)
         page.addView(micCard)
-        micToggleRow = PixelToggleRow(this, "Live phone mic rhythm", false) { on ->
+        micToggleRow = PixelToggleRow(this, "Live phone mic rhythm", micCapture != null) { on ->
             if (on) startMicRhythm() else stopMicRhythm()
         }
         micCard.addView(micToggleRow)
@@ -2208,8 +2528,8 @@ class MainActivity : Activity() {
         refreshRhythmChips()
 
         micCard.addView(pixelLabel(this, "Panel's own microphone (reacts to sound by itself):"))
-        micSceneRow = PixelSliderRow(this, "Scene", 1, 4, 1)
-        micSensRow = PixelSliderRow(this, "Sensitivity", 0, 100, 50, percent = true)
+        micSceneRow = PixelSliderRow(this, "Scene", 1, 4, micSceneRow?.value ?: 1)
+        micSensRow = PixelSliderRow(this, "Sensitivity", 0, 100, micSensRow?.value ?: 50, percent = true)
         micCard.addView(micSceneRow)
         micCard.addView(micSensRow)
         stackedButton(micCard, this, "Start microphone mode", fill = PixelTheme.GREEN_DARK) {
@@ -2245,8 +2565,7 @@ class MainActivity : Activity() {
         showChoiceDialog("Panel size", PANEL_SIZE_OPTIONS, panelSizeIndex()) { picked ->
             prefs.edit().putInt("panel_size", picked).apply()
             settingsPanelSelector?.setValue(panelSizeLabel(picked))
-            settingsValues["panel"]?.text = currentScreenSize().toString()
-            schedulePreviewRefresh()
+            onPanelSizeKnown()
             setStatus("Panel size: ${panelSizeLabel(picked)}.")
         }
     }
@@ -2310,22 +2629,30 @@ class MainActivity : Activity() {
             pickPanelSize()
         }
         panelCard.addView(settingsPanelSelector)
-        panelCard.addView(PixelToggleRow(this, "Flip screen 180°", flipped) { on ->
+        panelCard.addView(panelToggle(
+            "Flip screen 180°", flipped, { Protocol.flipCommand(it) }, "Picture shown upside down.", "Picture shown upright.",
+        ) { on ->
             flipped = on
-            sendCommandUi(Protocol.flipCommand(on), if (on) "Flip on." else "Flip off.")
+            prefs.edit().putBoolean("flipped", on).apply()
         })
         val panelActions = horizontalRow(this, 4).also { panelCard.addView(it) }
-        freezeButton = stackedButton(panelActions, this, "Freeze", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
-            frozen = !frozen
-            freezeButton?.text = if (frozen) "Unfreeze" else "Freeze"
-            sendCommandUi(Protocol.freezeCommand(), if (frozen) "Frozen." else "Unfrozen.")
+        freezeButton = stackedButton(panelActions, this, if (frozen) "Unfreeze" else "Freeze", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
+            sendCommandUi(Protocol.freezeCommand(), if (frozen) "Unfreeze sent." else "Freeze sent.") {
+                frozen = !frozen
+                freezeButton?.text = if (frozen) "Unfreeze" else "Freeze"
+            }
         }
         stackedButton(panelActions, this, "Reset…", danger = true, weight = 1f) {
             showConfirmDialog(
                 "Reset display?",
                 "The panel reboots to its defaults. This changes the display for everyone using it.",
                 "Reset",
-            ) { sendCommandUi(Protocol.resetCommand(), "Reset sent.") }
+            ) {
+                sendCommandUi(Protocol.resetCommand(), "Reset sent.") {
+                    frozen = false
+                    freezeButton?.text = "Freeze"
+                }
+            }
         }
 
         // connection (demo lives here, not on Home)
@@ -2350,9 +2677,10 @@ class MainActivity : Activity() {
             settingsRememberedText?.text = "None saved yet — connect once and it is remembered."
             setStatus("Saved display forgotten.")
         }
-        connCard.addView(PixelToggleRow(this, "Auto-reconnect on launch", prefs.getBoolean("auto_reconnect", false)) { on ->
+        connCard.addView(PixelToggleRow(this, "Reconnect automatically", prefs.getBoolean("auto_reconnect", false)) { on ->
             prefs.edit().putBoolean("auto_reconnect", on).apply()
-            setStatus(if (on) "Auto-reconnect on." else "Auto-reconnect off.")
+            if (!on) cancelAutoReconnect()
+            setStatus(if (on) "Reconnects on launch and after a lost connection." else "Automatic reconnect off.")
         })
         settingsDemoToggle = PixelToggleRow(this, "Demo display (no hardware)", ble.isDemo) { on ->
             setDemoMode(on)
@@ -2395,9 +2723,7 @@ class MainActivity : Activity() {
                 this, name, 0, 200, prefs.getInt("cc_$key", 100), percent = true,
                 onChanged = {
                     saveCorrectionPrefs()
-                    schedulePreviewRefresh()
-                    refreshGifPreview()
-                    applyDrawingBalance()
+                    showNewBalance()
                 },
                 onStop = {
                     prewarmForBalanceChange()
@@ -2418,6 +2744,13 @@ class MainActivity : Activity() {
         ecoToggleRow = PixelToggleRow(this, "Eco mode enabled", prefs.getBoolean("eco_enabled", false)) { on ->
             prefs.edit().putBoolean("eco_enabled", on).apply()
             ecoGroupView?.visibility = if (on) View.VISIBLE else View.GONE
+            // hiding the settings is not enough, the panel has to be told
+            if (!on) sendCommandUi(
+                Protocol.ecoCommand(
+                    false, prefs.getInt("eco_start_h", 22), 0, prefs.getInt("eco_end_h", 6), 0, prefs.getInt("eco_brightness", 10),
+                ),
+                "Eco mode off, sent.",
+            )
         }
         ecoCard.addView(ecoToggleRow)
         val ecoGroup = LinearLayout(this).apply {
@@ -2439,10 +2772,7 @@ class MainActivity : Activity() {
                 .putInt("eco_brightness", ecoBright.value)
                 .apply()
             sendCommandUi(
-                Protocol.ecoCommand(
-                    ecoToggleRow?.checked ?: false, ecoStart.value, 0, ecoEnd.value, 0, ecoBright.value,
-                ),
-                "Eco settings sent."
+                Protocol.ecoCommand(true, ecoStart.value, 0, ecoEnd.value, 0, ecoBright.value), "Eco settings sent.",
             )
         }
 
@@ -2533,8 +2863,19 @@ class MainActivity : Activity() {
             ccRows[key]?.setValue(value, notify = false)
         }
         saveCorrectionPrefs()
+        showNewBalance()
+        prewarmForBalanceChange()
+        scheduleAutoResend()
+        setStatus("Color balancing preset applied.", KIND_SUCCESS)
+    }
+
+    /** Everything on the phone that shows balanced colors. */
+    private fun showNewBalance() {
         schedulePreviewRefresh()
-        setStatus("Color balancing preset applied.")
+        refreshGifPreview()
+        applyDrawingBalance()
+        refreshPaletteSelection()
+        updateColorToolSwatches()
     }
 
     // ---- Picture editor ----
@@ -2548,17 +2889,18 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 180)
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
         }
+        picPreview?.setBitmap(previewBitmap)
         previewCard.addView(picPreview)
-        picInfoText = pixelLabel(this, sourceName?.let { "Picture: $it" } ?: "No picture chosen yet.")
+        picInfoText = pixelLabel(this, pictureInfo())
         previewCard.addView(picInfoText)
 
         val card = pixelCard(this)
         page.addView(card)
         stackedButton(card, this, "Choose a picture", fill = PixelTheme.GREEN_DARK) { launchImagePicker() }
         fitChipsRow(card, picFitChips, isGif = false)
-        picPixelToggle = PixelToggleRow(this, "Pixel art scaling", false) { schedulePreviewRefresh() }
+        picPixelToggle = PixelToggleRow(this, "Pixel art scaling", picPixelToggle?.checked ?: false) { schedulePreviewRefresh() }
         card.addView(picPixelToggle)
-        picPngToggle = PixelToggleRow(this, "Send as PNG (instead of raw RGB)", false) { }
+        picPngToggle = PixelToggleRow(this, "Send as PNG (instead of raw RGB)", picPngToggle?.checked ?: false) { }
         card.addView(picPngToggle)
         picDestSelector = PixelSelectorField(this, "Destination", DEST_OPTIONS[picDestPos]) {
             showChoiceDialog("Destination", DEST_OPTIONS, picDestPos) { picked ->
@@ -2582,15 +2924,16 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 180)
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
         }
+        gifPreview?.setFrames(gifPreviewFrames)
         previewCard.addView(gifPreview)
-        gifInfoText = pixelLabel(this, "No GIF chosen yet.")
+        gifInfoText = pixelLabel(this, gifInfo ?: "No GIF chosen yet.")
         previewCard.addView(gifInfoText)
 
         val card = pixelCard(this)
         page.addView(card)
         stackedButton(card, this, "Choose a GIF", fill = PixelTheme.GREEN_DARK) { launchGifPicker() }
         fitChipsRow(card, gifFitChips, isGif = true)
-        gifPixelToggle = PixelToggleRow(this, "Pixel art scaling", true) { refreshGifPreview() }
+        gifPixelToggle = PixelToggleRow(this, "Pixel art scaling", gifPixelToggle?.checked ?: true) { refreshGifPreview() }
         card.addView(gifPixelToggle)
         gifDestSelector = PixelSelectorField(this, "Destination", DEST_OPTIONS[gifDestPos]) {
             showChoiceDialog("Destination", DEST_OPTIONS, gifDestPos) { picked ->
@@ -2599,6 +2942,7 @@ class MainActivity : Activity() {
             }
         }
         card.addView(gifDestSelector)
+        card.addView(pixelLabel(this, "The preview plays exactly what is sent. Long GIFs are shortened to 96 frames, at the same speed."))
         return root
     }
 
@@ -2608,9 +2952,11 @@ class MainActivity : Activity() {
         val (root, page, _) = editorScreen("Send text") { sendText() }
         val card = pixelCard(this)
         page.addView(card)
-        textInputView = pixelTextField(this, "Send on Done — type text to show", multiline = true) {
+        val typed = textInputView?.text?.toString()
+        textInputView = pixelTextField(this, "Type the text to show", multiline = true) {
             sendText()
         }
+        textInputView?.setText(typed ?: prefs.getString("last_text", ""))
         card.addView(textInputView)
         textModeSelector = PixelSelectorField(this, "Text mode", TEXT_MODE_OPTIONS[textModePos]) {
             showChoiceDialog("Text mode", TEXT_MODE_OPTIONS, textModePos) { picked ->
@@ -2626,11 +2972,11 @@ class MainActivity : Activity() {
             }
         }
         card.addView(textColorSelector)
-        textSpeedRow = PixelSliderRow(this, "Speed", 5, 100, 95, percent = true)
+        textSpeedRow = PixelSliderRow(this, "Speed", 5, 100, textSpeedRow?.value ?: 95, percent = true)
         card.addView(textSpeedRow)
-        textLargeToggle = PixelToggleRow(this, "Large characters (16x32 cells)", false) { }
+        textLargeToggle = PixelToggleRow(this, "Large characters (16x32 cells)", textLargeToggle?.checked ?: false) { }
         card.addView(textLargeToggle)
-        card.addView(pixelLabel(this, "White uses the balanced white."))
+        card.addView(pixelLabel(this, "\"Own color\" is the one chosen in Color & Effects or Graffiti. Large characters need a panel of 32 rows or more."))
         return root
     }
 
@@ -2640,7 +2986,7 @@ class MainActivity : Activity() {
         val (root, page, _) = editorScreen("Send drawing") { sendDrawing() }
         val card = pixelCard(this)
         page.addView(card)
-        card.addView(pixelLabel(this, "Draw, then send. Eraser sends black pixels."))
+        card.addView(pixelLabel(this, "Live draw sends each stroke. \"Send drawing\" sends the whole picture again."))
         drawingHost = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = PixelBevelDrawable(PixelTheme.SLOT, recessed = true)
@@ -2675,10 +3021,14 @@ class MainActivity : Activity() {
                 }
                 contentDescription = name
                 isClickable = true
+                isFocusable = true
                 setOnClickListener {
                     chosenRgb[0] = rgb[0]; chosenRgb[1] = rgb[1]; chosenRgb[2] = rgb[2]
+                    eraserToggle?.checked = false // picking a color means painting with it
+                    drawingView?.erasing = false
                     refreshPaletteSelection()
                     updateColorToolSwatches()
+                    for ((key, index) in listOf("r" to 0, "g" to 1, "b" to 2)) colorRows[key]?.setValue(rgb[index])
                     // Raw color: the canvas balances it live (see DrawingView).
                     drawingView?.paintColor = Color.rgb(chosenRgb[0], chosenRgb[1], chosenRgb[2])
                 }
@@ -2688,13 +3038,16 @@ class MainActivity : Activity() {
         }
         refreshPaletteSelection()
 
-        eraserToggle = PixelToggleRow(this, "Eraser", false) { on -> drawingView?.erasing = on }
+        eraserToggle = PixelToggleRow(this, "Eraser", eraserToggle?.checked ?: false) { on -> drawingView?.erasing = on }
         card.addView(eraserToggle)
-        liveDrawToggle = PixelToggleRow(this, "Live draw (send each stroke)", true) { }
+        liveDrawToggle = PixelToggleRow(this, "Live draw (send each stroke)", liveDrawToggle?.checked ?: true) { }
         card.addView(liveDrawToggle)
         val buttonRow = horizontalRow(this, 4).also { card.addView(it) }
-        stackedButton(buttonRow, this, "Clear canvas", danger = true, weight = 1f) { drawingView?.clearAll() }
-        stackedButton(buttonRow, this, "Save to My Material", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) { saveDrawingToLibrary() }
+        stackedButton(buttonRow, this, "Undo", fill = PixelTheme.BTN_SECONDARY, weight = 1f) {
+            if (drawingView?.canUndo == true) drawingView?.undo() else setStatus("Nothing to undo.", KIND_SUCCESS)
+        }
+        stackedButton(buttonRow, this, "Clear", danger = true, weight = 1f) { drawingView?.clearAll() }
+        stackedButton(buttonRow, this, "Save", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) { saveDrawingToLibrary() }
         ensureDrawingSize()
         return root
     }
@@ -2703,13 +3056,19 @@ class MainActivity : Activity() {
         for ((view, rgb) in paletteSwatches) {
             val selected = rgb.contentEquals(chosenRgb)
             val c = getCorrection().applyToRgb(rgb[0], rgb[1], rgb[2])
-            view.background = PixelBevelDrawable(
-                Color.rgb(c[0], c[1], c[2]),
-                selected = selected,
-                snow = selected,
-                snowSeed = 5,
-            )
+            view.background = swatchBackground(c, selected)
+            view.isSelected = selected
         }
+    }
+
+    /** A color sample with an outline, so white is visible on a white card; a strong ring marks the chosen one. */
+    private fun swatchBackground(rgb: IntArray, selected: Boolean) = GradientDrawable().apply {
+        setColor(Color.rgb(rgb[0], rgb[1], rgb[2]))
+        cornerRadius = PixelTheme.dp(this@MainActivity, 12).toFloat()
+        setStroke(
+            PixelTheme.dp(this@MainActivity, if (selected) 3 else 1),
+            if (selected) PixelTheme.ACCENT else PixelTheme.TRACK,
+        )
     }
 
     private fun ensureDrawingSize() {
@@ -2719,7 +3078,11 @@ class MainActivity : Activity() {
         if (existing != null && existing.gridWidth == size.width && existing.gridHeight == size.height) {
             existing.paintColor = Color.rgb(chosenRgb[0], chosenRgb[1], chosenRgb[2])
             existing.erasing = eraserToggle?.checked ?: false
-            existing.onStrokeEnd = { maybeAutoSendDrawing() }
+            if (existing.parent !== host) { // the screen was rebuilt around it
+                (existing.parent as? ViewGroup)?.removeView(existing)
+                host.removeAllViews()
+                host.addView(existing)
+            }
             applyDrawingBalance()
             return
         }
@@ -2736,6 +3099,7 @@ class MainActivity : Activity() {
         host.removeAllViews()
         host.addView(view)
         drawingView = view
+        applyDrawingBalance()
     }
 
     // ---- Clock & timers ----
@@ -2754,8 +3118,8 @@ class MainActivity : Activity() {
             }
         }
         clockCard.addView(clockStyleSelector)
-        clockDateToggle = PixelToggleRow(this, "Show date", true) { }
-        clock24Toggle = PixelToggleRow(this, "24-hour", true) { }
+        clockDateToggle = PixelToggleRow(this, "Show date", clockDateToggle?.checked ?: true) { }
+        clock24Toggle = PixelToggleRow(this, "24-hour", clock24Toggle?.checked ?: true) { }
         clockCard.addView(clockDateToggle)
         clockCard.addView(clock24Toggle)
         stackedButton(clockCard, this, "Show clock", fill = PixelTheme.GREEN_DARK) { sendClock() }
@@ -2763,13 +3127,17 @@ class MainActivity : Activity() {
         page.addView(sectionHeader(this, "Countdown"))
         val countdownCard = pixelCard(this)
         page.addView(countdownCard)
-        cdMinRow = PixelSliderRow(this, "Minutes", 0, 59, 5)
-        cdSecRow = PixelSliderRow(this, "Seconds", 0, 59, 0)
+        cdMinRow = PixelSliderRow(this, "Minutes", 0, 59, cdMinRow?.value ?: 5)
+        cdSecRow = PixelSliderRow(this, "Seconds", 0, 59, cdSecRow?.value ?: 0)
         countdownCard.addView(cdMinRow)
         countdownCard.addView(cdSecRow)
         stackedButton(countdownCard, this, "Start countdown", fill = PixelTheme.GREEN_DARK) {
             lastCountdownMinutes = cdMinRow?.value ?: 0
             lastCountdownSeconds = cdSecRow?.value ?: 0
+            if (lastCountdownMinutes + lastCountdownSeconds == 0) {
+                setStatus("Choose a time first.")
+                return@stackedButton
+            }
             sendCommandUi(
                 Protocol.countdownCommand(1, lastCountdownMinutes, lastCountdownSeconds),
                 "Countdown started."
@@ -2783,7 +3151,6 @@ class MainActivity : Activity() {
             sendCommandUi(Protocol.countdownCommand(3, lastCountdownMinutes, lastCountdownSeconds), "Countdown resumed.")
         }
         stackedButton(countdownRow, this, "Stop", danger = true, weight = 1f) {
-            lastCountdownMinutes = 0; lastCountdownSeconds = 0
             sendCommandUi(Protocol.countdownCommand(0, 0, 0), "Countdown stopped.")
         }
 
@@ -2803,8 +3170,8 @@ class MainActivity : Activity() {
         page.addView(sectionHeader(this, "Scoreboard"))
         val scoreCard = pixelCard(this)
         page.addView(scoreCard)
-        score1Row = PixelSliderRow(this, "Counter 1", 0, 999, 0)
-        score2Row = PixelSliderRow(this, "Counter 2", 0, 999, 0)
+        score1Row = PixelSliderRow(this, "Counter 1", 0, 999, score1Row?.value ?: 0)
+        score2Row = PixelSliderRow(this, "Counter 2", 0, 999, score2Row?.value ?: 0)
         scoreCard.addView(score1Row)
         scoreCard.addView(score2Row)
         stackedButton(scoreCard, this, "Show scoreboard", fill = PixelTheme.GREEN_DARK) {
@@ -2904,18 +3271,36 @@ class MainActivity : Activity() {
     }
 
     private fun updateColorToolSwatches() {
-        colorRawSwatch?.setBackgroundColor(Color.rgb(chosenRgb[0], chosenRgb[1], chosenRgb[2]))
+        colorRawSwatch?.background = swatchBackground(chosenRgb, selected = false)
         val c = correctedChosenColor()
-        colorBalancedSwatch?.setBackgroundColor(Color.rgb(c[0], c[1], c[2]))
+        colorBalancedSwatch?.background = swatchBackground(c, selected = false)
         colorBalancedLabel?.text = "Balanced: RGB ${c[0]}, ${c[1]}, ${c[2]}"
     }
 
     // ---- Alarms ----
 
-    private fun alarmSourceText(): String = when {
-        gifBytes != null -> "Source: the chosen GIF (Animation editor). Balanced per frame."
-        sourceBitmap != null -> "Source: the chosen picture${sourceName?.let { " ($it)" } ?: ""} (Picture editor), balanced."
-        else -> "No source yet — choose a picture (Picture editor) or a GIF (Animation editor) first. The panel must stay powered; its clock is synced when you set the alarm."
+    private fun alarmTimeText(): String = android.text.format.DateFormat.getTimeFormat(this).format(
+        java.util.GregorianCalendar(2000, 0, 1, alarmHour, alarmMinute).time
+    )
+
+    private fun pickAlarmTime() {
+        val theme = if (PixelTheme.isDark) R.style.PickerDark else R.style.PickerLight
+        TimePickerDialog(this, theme, { _, hour, minute ->
+            alarmHour = hour
+            alarmMinute = minute
+            prefs.edit().putInt("alarm_hour", hour).putInt("alarm_minute", minute).apply()
+            alarmTimeSelector?.setValue(alarmTimeText())
+        }, alarmHour, alarmMinute, android.text.format.DateFormat.is24HourFormat(this)).show()
+    }
+
+    private fun alarmSourceText(): String {
+        val gif = gifSourceName?.let { displayName(it) }
+        val picture = sourceName?.let { displayName(it) }
+        return when {
+            lastMediaIsGif && gifBytes != null -> "Shows the GIF ${gif ?: ""} you opened last."
+            sourceBitmap != null -> "Shows the picture ${picture ?: ""} you opened last."
+            else -> "Open a picture or GIF first (Home or Model) — the alarm shows it."
+        } + " The panel must stay powered; its clock is set together with the alarm."
     }
 
     private fun buildAlarms(): View {
@@ -2932,10 +3317,8 @@ class MainActivity : Activity() {
             }
         }
         card.addView(alarmSlotSelector)
-        alarmHourRow = PixelSliderRow(this, "Hour", 0, 23, 7)
-        alarmMinRow = PixelSliderRow(this, "Minute", 0, 59, 30)
-        card.addView(alarmHourRow)
-        card.addView(alarmMinRow)
+        alarmTimeSelector = PixelSelectorField(this, "Time", alarmTimeText()) { pickAlarmTime() }
+        card.addView(alarmTimeSelector)
         card.addView(pixelLabel(this, "Repeat on (none = once):"))
         val weekdayRow = horizontalRow(this, 2).also { card.addView(it) }
         alarmWeekdayChips.clear()
@@ -2956,12 +3339,12 @@ class MainActivity : Activity() {
             }
         }
         card.addView(alarmRingSelector)
-        alarmBuzzerToggle = PixelToggleRow(this, "Buzzer beep", true) { }
+        alarmBuzzerToggle = PixelToggleRow(this, "Buzzer beep", alarmBuzzerToggle?.checked ?: true) { }
         card.addView(alarmBuzzerToggle)
         stackedButton(card, this, "Disable alarm", danger = true) {
             sendCommandUi(
                 Protocol.disableAlarmCommand(
-                    alarmSlotPos, alarmHourRow?.value ?: 7, alarmMinRow?.value ?: 30,
+                    alarmSlotPos, alarmHour, alarmMinute,
                     RING_DURATIONS[alarmRingPos], alarmBuzzerToggle?.checked ?: true, alarmWeekdays.toSet(),
                 ),
                 "Alarm disabled."
@@ -3001,14 +3384,14 @@ class MainActivity : Activity() {
         slotItems[slot] = entry
         saveSlotItems()
         slotThumbCache.clear()
-        runOnUiThread { (slotsGrid?.adapter as? BaseAdapter)?.notifyDataSetChanged() }
+        (slotsGrid?.adapter as? BaseAdapter)?.notifyDataSetChanged()
     }
 
     private fun clearSlotRecords(slots: List<Int>) {
         slots.forEach { slotItems.remove(it) }
         saveSlotItems()
         slotThumbCache.clear()
-        runOnUiThread { (slotsGrid?.adapter as? BaseAdapter)?.notifyDataSetChanged() }
+        (slotsGrid?.adapter as? BaseAdapter)?.notifyDataSetChanged()
     }
 
     private fun buildSlots(): View {
@@ -3038,8 +3421,10 @@ class MainActivity : Activity() {
                 "The stored picture/animation in slot $slotSelected is deleted from the panel.",
                 "Clear slot",
             ) {
-                clearSlotRecords(listOf(slotSelected))
-                sendCommandUi(Protocol.deleteMaterialsCommand(listOf(slotSelected)), "Slot $slotSelected cleared.")
+                val slot = slotSelected
+                sendCommandUi(Protocol.deleteMaterialsCommand(listOf(slot)), "Slot $slot cleared.") {
+                    clearSlotRecords(listOf(slot))
+                }
             }
         }
         stackedButton(card, this, "Clear ALL slots…", danger = true) {
@@ -3048,8 +3433,8 @@ class MainActivity : Activity() {
                 "Every stored picture/animation on the panel is deleted. This cannot be undone.",
                 "Clear all",
             ) {
-                clearSlotRecords((0..11).toList())
-                sendCommandUi(Protocol.deleteMaterialsCommand((0..11).toList()), "All slots cleared.")
+                val all = (0..11).toList()
+                sendCommandUi(Protocol.deleteMaterialsCommand(all), "All slots cleared.") { clearSlotRecords(all) }
             }
         }
         return scroll
@@ -3057,31 +3442,25 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ pickers & permissions
 
-    private fun launchImagePicker() {
+    private fun pick(type: String, multiple: Boolean, request: Int) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            type = "image/*"
+            this.type = type
             addCategory(Intent.CATEGORY_OPENABLE)
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
         }
-        startActivityForResult(Intent.createChooser(intent, "Choose pictures"), REQUEST_IMAGE)
+        try {
+            @Suppress("DEPRECATION") // the replacement needs AndroidX
+            startActivityForResult(intent, request)
+        } catch (_: android.content.ActivityNotFoundException) {
+            setStatus("Could not open a file picker on this phone.")
+        }
     }
 
-    private fun launchGifPicker() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            type = "image/gif"
-            addCategory(Intent.CATEGORY_OPENABLE)
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-        }
-        startActivityForResult(Intent.createChooser(intent, "Choose GIFs"), REQUEST_GIF)
-    }
+    private fun launchImagePicker() = pick("image/*", multiple = true, REQUEST_IMAGE)
 
-    private fun launchAudioPicker() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            type = "audio/*"
-            addCategory(Intent.CATEGORY_OPENABLE)
-        }
-        startActivityForResult(Intent.createChooser(intent, "Choose a music file"), REQUEST_AUDIO)
-    }
+    private fun launchGifPicker() = pick("image/gif", multiple = true, REQUEST_GIF)
+
+    private fun launchAudioPicker() = pick("audio/*", multiple = false, REQUEST_AUDIO)
 
     /** Returns true when all BLE permissions are already granted; otherwise requests them. */
     private fun ensureBlePermissions(): Boolean {
@@ -3107,12 +3486,17 @@ class MainActivity : Activity() {
             REQUEST_BLE_PERMISSIONS -> {
                 if (denied) {
                     pendingScan = false
+                    pendingReconnect = null
                     setStatus("Permission denied — enable Nearby devices in Settings > Apps > iDotMatrix Studio > Permissions, then tap Scan.")
                 } else {
                     setStatus("Permissions granted.")
                     if (pendingScan) {
                         pendingScan = false
-                        if (ble.isBluetoothEnabled) ble.startScan()
+                        if (ble.isBluetoothEnabled) ble.startScan() else askToEnableBluetooth()
+                    }
+                    pendingReconnect?.let {
+                        pendingReconnect = null
+                        tryReconnect(it)
                     }
                 }
             }
@@ -3133,7 +3517,7 @@ class MainActivity : Activity() {
                     setStatus("Microphone granted.")
                     if (pendingMicStart) {
                         pendingMicStart = false
-                        startMicInternal()
+                        if (player.isPlaying && ble.isConnected) startPlayerRhythm() else startMicRhythm()
                     }
                 }
             }
@@ -3169,7 +3553,7 @@ class MainActivity : Activity() {
                     try {
                         val saved = copyUriToLibrary(uri, displayNameFor(uri))
                         added++
-                        saved?.let { preprocessLibraryFile(it) }
+                        runOnUiThread { preprocessLibraryFile(saved) }
                     } catch (_: Exception) {
                     }
                 }
@@ -3178,7 +3562,7 @@ class MainActivity : Activity() {
                     refreshLibrary()
                     // delayed so the editor's own "Loaded…" status is not the last word
                     mainHandler.postDelayed({
-                        setStatus("Added ${ok + 1} items to My Material — the first one is loaded below.")
+                        setStatus("Added ${ok + 1} of ${uris.size} items to My Material.", KIND_SUCCESS)
                     }, 600)
                 }
             }
@@ -3192,285 +3576,161 @@ class MainActivity : Activity() {
         setStatus("Loading picture…")
         bg {
             try {
-                val name = displayNameFor(uri)
-                // The library file gets a timestamp prefix when saved — remember
-                // that real name so slot thumbnails can find it again.
-                var savedName: String? = null
-                try {
-                    val saved = copyUriToLibrary(uri, name)
-                    savedName = saved?.name
-                    refreshLibrary()
-                    saved?.let { preprocessLibraryFile(it) }
-                } catch (_: Exception) {
-                }
-                val bitmap = decodeSampledFromUri(uri)
-                runOnUiThread {
-                    sourceBitmap?.recycle()
-                    sourceBitmap = bitmap
-                    sourceName = savedName ?: name
-                    picInfoText?.text = "Picture: ${savedName ?: name} (${bitmap.width}x${bitmap.height})"
-                    schedulePreviewRefresh()
-                    setStatus("Loaded ${bitmap.width}x${bitmap.height}. Preview shows it balanced at panel size.")
-                }
+                val bitmap = PictureLoader.decode(MAX_PICTURE_SIDE) { contentResolver.openInputStream(uri) }
+                // The library file gets a timestamp prefix — remember that real name, so
+                // the slots find its thumbnail again.
+                val saved = copyUriToLibrary(uri, displayNameFor(uri))
+                runOnUiThread { showPicture(bitmap, saved) }
             } catch (e: Exception) {
                 setStatus("Could not load that picture: ${e.message}")
             }
         }
     }
 
-    private fun decodeSampled(openStream: () -> java.io.InputStream?): Bitmap {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        openStream()?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1024) sample *= 2
-        val options = BitmapFactory.Options().apply { inSampleSize = sample }
-        val bitmap = openStream()?.use { BitmapFactory.decodeStream(it, null, options) }
-        return bitmap ?: throw IllegalArgumentException("not a readable picture")
+    /** Makes [bitmap] the picture of the editor. */
+    private fun showPicture(bitmap: Bitmap, file: File?) {
+        sourceBitmap = bitmap
+        sourceName = file?.name
+        lastMediaIsGif = false
+        picInfoText?.text = pictureInfo()
+        schedulePreviewRefresh()
+        refreshLibrary()
+        file?.let { preprocessLibraryFile(it) }
+        openEditor(SCREEN_PICTURE)
+        setStatus("Picture ready.")
     }
 
-    private fun decodeSampledFromUri(uri: Uri): Bitmap =
-        decodeSampled { contentResolver.openInputStream(uri) }
+    private fun pictureInfo(): String {
+        val bitmap = sourceBitmap ?: return "No picture chosen yet."
+        return "${sourceName?.let { displayName(it) } ?: "Picture"} (${bitmap.width}x${bitmap.height})"
+    }
 
-    private fun decodeSampledFromFile(file: File): Bitmap =
-        decodeSampled { java.io.FileInputStream(file) }
+    /** From wherever something was picked: straight to where it can be sent. */
+    private fun openEditor(screen: String) {
+        if (screenStack.lastOrNull() in listOf(SCREEN_PICTURE, SCREEN_GIF)) screenStack.removeAt(screenStack.lastIndex)
+        openScreen(screen)
+    }
 
     private fun loadGifUri(uri: Uri) {
         setStatus("Loading GIF…")
-        gifSourceName = displayNameFor(uri)
         bg {
             try {
-                val bytes = contentResolver.openInputStream(uri)?.use { input ->
-                    val out = ByteArrayOutputStream()
-                    val buffer = ByteArray(8192)
-                    var total = 0
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        total += read
-                        require(total <= 20 * 1024 * 1024) { "GIF is larger than 20 MB" }
-                        out.write(buffer, 0, read)
-                    }
-                    out.toByteArray()
-                } ?: throw IllegalArgumentException("the GIF could not be read")
-                try {
-                    // The library file gets a timestamp prefix when saved —
-                    // remember that real name so slot thumbnails can find it.
-                    gifSourceName = saveToLibrary(bytes, displayNameFor(uri)).name
-                    refreshLibrary()
-                } catch (_: Exception) {
-                }
-                loadGifBytes(bytes)
+                val saved = copyUriToLibrary(uri, displayNameFor(uri), maxBytes = MAX_GIF_BYTES)
+                loadGif(saved)
             } catch (e: Exception) {
                 setStatus("Could not load that GIF: ${e.message}")
             }
         }
     }
 
-    /** Decodes frame info + first frame, stores state, updates editors. Runs on a bg thread. */
-    private fun loadGifBytes(bytes: ByteArray) {
+    /** Reads and checks a GIF of the library and makes it the one of the editor. Runs on a bg thread. */
+    private fun loadGif(file: File) {
+        require(file.length() <= MAX_GIF_BYTES) { "it is larger than ${MAX_GIF_BYTES / (1024 * 1024)} MB" }
+        val bytes = file.readBytes()
         var frames = 0
-        var totalMs = 0
-        var width = 0
-        var height = 0
-        var firstFrame: Bitmap? = null
-        GifDecoder.decode(bytes) { frame, delayMs ->
+        var totalMs = 0L
+        var size = ""
+        val first = GifDecoder.firstFrame(bytes)
+        GifDecoder.decodePixels(bytes) { _, width, height, delayMs ->
             frames++
-            totalMs += delayMs
-            width = frame.width
-            height = frame.height
-            if (firstFrame == null) {
-                firstFrame = try {
-                    frame.copy(frame.config ?: Bitmap.Config.ARGB_8888, true)
-                } catch (_: Exception) {
-                    null
-                }
-            }
+            totalMs += GifEncoder.normalizeDelayMs(delayMs)
+            size = "${width}x$height"
+            true
         }
-        gifBytes = bytes
-        gifFrameCount = frames
-        gifFirstFrame?.recycle()
-        gifFirstFrame = firstFrame
-        val info = "GIF: $frames frames, ${width}x$height, loop ${"%.1f".format(totalMs / 1000.0)} s, ${bytes.size / 1024} KB."
+        val info = "${displayName(file.name)}: $frames frames, $size, %.1f s, ${sizeText(bytes.size)}".format(totalMs / 1000.0)
         runOnUiThread {
+            gifBytes = bytes
+            gifSourceName = file.name
+            gifFirstFrame = first
+            gifInfo = info
+            gifPreviewFrames = emptyList()
+            lastMediaIsGif = true
             gifInfoText?.text = info
+            refreshLibrary()
+            openEditor(SCREEN_GIF)
             refreshGifPreview()
-            // Pre-process with the current settings in the background, so the
-            // first Send press is served instantly from the conversion cache.
-            try {
-                val sz = currentScreenSize()
-                val mode = fitMode(gifFitPos)
-                val nearest = gifPixelToggle?.checked ?: true
-                val correction = getCorrection()
-                val name = gifSourceName
-                bg {
-                    try {
-                        convertGifCached(bytes, name, sz.width, sz.height, mode, nearest, correction)
-                    } catch (_: Exception) {
-                    }
-                }
-            } catch (_: Exception) {
-            }
+            setStatus("GIF ready.")
         }
-        setStatus(info)
     }
 
+    /**
+     * Shows the first frame right away, then plays the converted animation: the same bytes
+     * that Send takes from the cache.
+     */
     private fun refreshGifPreview() {
-        val src = gifFirstFrame ?: return
+        mainHandler.removeCallbacks(gifPreviewRunnable)
+        mainHandler.postDelayed(gifPreviewRunnable, 120) // sliders call this many times a second
+    }
+
+    private val gifPreviewRunnable = Runnable {
+        val first = gifFirstFrame ?: return@Runnable
+        val bytes = gifBytes ?: return@Runnable
+        val generation = ++gifPreviewGeneration
         val size = currentScreenSize()
         val correction = getCorrection()
         val mode = fitMode(gifFitPos)
         val nearest = gifPixelToggle?.checked ?: true
+        fun show(frames: List<Pair<Bitmap, Int>>) = runOnUiThread {
+            if (generation != gifPreviewGeneration) return@runOnUiThread
+            gifPreviewFrames = frames
+            gifPreview?.setFrames(frames)
+        }
         bg {
-            try {
-                val corrected = ImageConverter.correctedBitmap(src, size.width, size.height, mode, nearest, correction)
-                runOnUiThread {
-                    gifPreviewBitmap?.recycle()
-                    gifPreviewBitmap = corrected
-                    gifPreview?.setBitmap(corrected)
+            show(listOf(ImageConverter.correctedBitmap(first, size.width, size.height, mode, nearest, correction) to 0))
+            idle {
+                if (generation == gifPreviewGeneration) {
+                    show(framesOf(convertGifCached(bytes, size.width, size.height, mode, nearest, correction)))
                 }
-            } catch (_: Exception) {
             }
         }
+    }
+
+    /** The frames of a small (already converted) GIF, for the previews. */
+    private fun framesOf(gif: ByteArray): List<Pair<Bitmap, Int>> {
+        val frames = mutableListOf<Pair<Bitmap, Int>>()
+        GifDecoder.decode(gif) { bitmap, delayMs -> frames.add(bitmap.copy(Bitmap.Config.ARGB_8888, false) to delayMs) }
+        return frames
     }
 
     // ------------------------------------------------------------------ sends
 
-    /** One conversion per cache key at a time: a background pre-warm and a send
-     *  racing for the same key share the work instead of doubling it. */
-    private val gifConvertInFlight = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CountDownLatch>()
-
-    /** Disk cache of device-ready GIFs: a GIF sent before with the same source,
-     *  panel size, fit mode, pixel scaling and color balance is re-sent
-     *  instantly instead of re-converting every frame. */
+    /** The device-ready version of a GIF; sent before with the same settings, it comes from the disk. */
     private fun convertGifCached(
-        src: ByteArray,
-        name: String?,
-        width: Int,
-        height: Int,
-        mode: ImageConverter.ResizeMode,
-        nearest: Boolean,
-        correction: ColorCorrection,
-    ): GifConverter.Result {
-        val params = listOf(
-            "v2", java.util.Arrays.hashCode(src).toLong(), src.size, name ?: "",
-            "${width}x$height", mode.name, nearest.toString(), correction.toString(),
-        ).joinToString("|")
-        val key = java.lang.Integer.toHexString(java.util.Arrays.hashCode(params.toByteArray()))
-        val dir = File(cacheDir, "gif-converted").apply { if (!exists()) mkdirs() }
-        // The frame count rides in the filename so the status message stays accurate.
-        fun readCached(): GifConverter.Result? {
-            val cached = dir.listFiles()?.firstOrNull { it.name.startsWith("$key-") } ?: return null
-            return try {
-                val frames = cached.name.removePrefix("$key-").removeSuffix(".gif").toIntOrNull() ?: 0
-                GifConverter.Result(cached.readBytes(), frames)
-            } catch (_: Exception) {
-                cached.delete()
-                null
-            }
-        }
-        fun writeCached(converted: GifConverter.Result) {
-            try {
-                val out = File(dir, "$key-${converted.frameCount}.gif")
-                if (!out.exists()) out.writeBytes(converted.data)
-                // Keep the cache bounded: drop oldest files past ~48 MB.
-                val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: emptyList()
-                var total = files.sumOf { it.length() }
-                for (f in files) {
-                    if (total <= 48L * 1024 * 1024) break
-                    total -= f.length()
-                    f.delete()
-                }
-            } catch (_: Exception) {
-            }
-        }
-        readCached()?.let { return it }
-        val latch = java.util.concurrent.CountDownLatch(1)
-        val owner = gifConvertInFlight.putIfAbsent(key, latch)
-        if (owner != null) {
-            // Someone is already converting this exact key (a pre-warm) — wait
-            // for their result instead of burning the CPU a second time.
-            owner.await(30, java.util.concurrent.TimeUnit.SECONDS)
-            readCached()?.let { return it }
-        }
-        val converted = GifConverter.convert(src, width, height, mode, nearest, correction)
-        writeCached(converted)
-        if (owner == null) {
-            gifConvertInFlight.remove(key, latch)
-            latch.countDown()
-        }
-        return converted
-    }
+        src: ByteArray, width: Int, height: Int,
+        mode: ImageConverter.ResizeMode, nearest: Boolean, correction: ColorCorrection,
+    ): ByteArray = gifCache.getOrPut(
+        MediaCache.keyOf("gif", width, height, mode, nearest, correction, content = src) + ".gif"
+    ) { GifConverter.convert(src, width, height, mode, nearest, correction).data }
 
-    /** Same disk-cache idea for pictures: converted upload bytes keyed by the
-     *  source file and settings, so repeat sends skip decode + convert. */
+    /** The same for pictures. The key is the file and its settings, so a hit does not even decode it. */
     private fun convertPictureCached(
-        file: File,
-        width: Int,
-        height: Int,
-        mode: ImageConverter.ResizeMode,
-        nearest: Boolean,
-        correction: ColorCorrection,
-        asPng: Boolean,
-    ): ByteArray {
-        val params = listOf(
-            file.name, file.length(), file.lastModified(),
-            "${width}x$height", mode.name, nearest.toString(), correction.toString(), asPng.toString(),
-        ).joinToString("|")
-        val key = java.lang.Integer.toHexString(java.util.Arrays.hashCode(params.toByteArray()))
-        val dir = File(cacheDir, "pic-converted").apply { if (!exists()) mkdirs() }
-        val cached = File(dir, "$key.bin")
-        if (cached.exists()) {
-            try {
-                return cached.readBytes()
-            } catch (_: Exception) {
-                cached.delete()
-            }
-        }
-        val bitmap = decodeSampledFromFile(file)
-        try {
-            val data = ImageConverter.convert(bitmap, width, height, mode, nearest, correction, asPng)
-            try {
-                if (!cached.exists()) cached.writeBytes(data)
-                // Bounded like the GIF cache.
-                val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: emptyList()
-                var total = files.sumOf { it.length() }
-                for (f in files) {
-                    if (total <= 24L * 1024 * 1024) break
-                    total -= f.length()
-                    f.delete()
-                }
-            } catch (_: Exception) {
-            }
-            return data
-        } finally {
-            bitmap.recycle()
-        }
+        file: File, width: Int, height: Int,
+        mode: ImageConverter.ResizeMode, nearest: Boolean, correction: ColorCorrection, asPng: Boolean,
+    ): ByteArray = pictureCache.getOrPut(
+        MediaCache.keyOf("pic", file.name, file.length(), file.lastModified(), width, height, mode, nearest, correction, asPng)
+    ) {
+        val bitmap = PictureLoader.decode(MAX_PICTURE_SIDE) { file.inputStream() }
+        ImageConverter.convert(bitmap, width, height, mode, nearest, correction, asPng)
     }
 
     /** Pre-processes a freshly added library item in the background with the
      *  current editor settings, so its first Send (or the auto re-send after a
      *  color-balance change) is served from the conversion cache. */
     private fun preprocessLibraryFile(file: File) {
-        try {
-            val sz = currentScreenSize()
-            val correction = getCorrection()
-            val gifMode = fitMode(gifFitPos)
-            val gifNearest = gifPixelToggle?.checked ?: true
-            val picMode = fitMode(picFitPos)
-            val picNearest = picPixelToggle?.checked ?: false
-            val asPng = picPngToggle?.checked ?: false
-            bg {
-                try {
-                    if (file.parentFile?.name == "audio") return@bg
-                    if (file.extension.equals("gif", ignoreCase = true)) {
-                        convertGifCached(file.readBytes(), file.name, sz.width, sz.height, gifMode, gifNearest, correction)
-                    } else {
-                        convertPictureCached(file, sz.width, sz.height, picMode, picNearest, correction, asPng)
-                    }
-                } catch (_: Exception) {
-                }
+        if (file.parentFile?.name == "audio") return
+        val size = currentScreenSize()
+        val correction = getCorrection()
+        val gifMode = fitMode(gifFitPos)
+        val gifNearest = gifPixelToggle?.checked ?: true
+        val picMode = fitMode(picFitPos)
+        val picNearest = picPixelToggle?.checked ?: false
+        val asPng = picPngToggle?.checked ?: false
+        idle {
+            if (file.extension.equals("gif", ignoreCase = true)) {
+                convertGifCached(file.readBytes(), size.width, size.height, gifMode, gifNearest, correction)
+            } else {
+                convertPictureCached(file, size.width, size.height, picMode, picNearest, correction, asPng)
             }
-        } catch (_: Exception) {
         }
     }
 
@@ -3480,58 +3740,33 @@ class MainActivity : Activity() {
             setStatus("Choose a picture first.")
             return
         }
+        val name = sourceName
         val size = currentScreenSize()
         val correction = getCorrection()
         val mode = fitMode(picFitPos)
         val nearest = picPixelToggle?.checked ?: false
         val asPng = picPngToggle?.checked ?: false
         val index = destinationIndex(picDestPos)
-        if (index in 0..11) {
-            val name = sourceName
-            if (name != null) recordSlotItem(index, name)
-        }
-        beginProgress("Sending picture")
-        bg {
-            try {
-                // Prefer the converted-bytes cache (keyed by the saved library
-                // file) so repeat sends skip decode + convert; fall back to the
-                // in-memory bitmap when the source never came from the library.
-                val libraryFile = sourceName?.takeIf { it.indexOf('/') < 0 }?.let { File(libraryDir(), it) }
-                val data = if (libraryFile != null && libraryFile.isFile) {
-                    convertPictureCached(libraryFile, size.width, size.height, mode, nearest, correction, asPng)
-                } else {
-                    ImageConverter.convert(src, size.width, size.height, mode, nearest, correction, asPng)
-                }
-                val packets = Protocol.createStaticImagePackets(data, ble.blePacketSize, index)
-                runOnUiThread { updateProgress(0, packets.size) }
-                ble.io {
-                    try {
-                        if (!ble.isConnected) {
-                            endProgress()
-                            setStatus("Not connected — scan and connect first.")
-                            return@io
-                        }
-                        val ok = ble.sendUploadPackets(packets) { done, total -> updateProgress(done, total) }
-                        endProgress()
-                        setStatus(
-                            when {
-                                ok -> "Picture sent."
-                                ble.uploadCancelled -> "Picture upload cancelled."
-                                else -> "Picture upload failed — the display did not confirm it."
-                            }
-                        )
-                        if (ok) resendLast = { sendPicture() }
-                    } catch (e: Exception) {
-                        endProgress()
-                        setStatus("Picture failed: ${e.message}")
-                    }
-                }
-            } catch (e: Exception) {
-                endProgress()
-                setStatus("Picture failed: ${e.message}")
+        startUpload("Sending picture", prepare = {
+            val file = name?.let { File(libraryDir(), it) }?.takeIf { it.isFile }
+            val data = if (file != null) {
+                convertPictureCached(file, size.width, size.height, mode, nearest, correction, asPng)
+            } else {
+                ImageConverter.convert(src, size.width, size.height, mode, nearest, correction, asPng)
             }
+            val shown = ImageConverter.correctedBitmap(src, size.width, size.height, mode, nearest, correction)
+            packetUpload(
+                Protocol.createStaticImagePackets(data, ble.blePacketSize, index),
+                sentMessage("Picture", index), listOf(shown to 0),
+            )
+        }) {
+            if (index in 0..11 && name != null) recordSlotItem(index, name)
+            resendLast = { sendPicture() }
         }
     }
+
+    private fun sentMessage(what: String, index: Int): String =
+        if (index in 0..11) "$what saved in slot $index." else "$what sent."
 
     private fun sendGif() {
         val src = gifBytes
@@ -3539,163 +3774,85 @@ class MainActivity : Activity() {
             setStatus("Choose a GIF first.")
             return
         }
+        val name = gifSourceName
         val size = currentScreenSize()
         val correction = getCorrection()
         val mode = fitMode(gifFitPos)
         val nearest = gifPixelToggle?.checked ?: true
         val index = destinationIndex(gifDestPos)
-        if (index in 0..11) {
-            val name = gifSourceName
-            if (name != null) recordSlotItem(index, name)
-        }
-        beginProgress("Sending GIF")
-        bg {
-            try {
-                val converted = convertGifCached(src, gifSourceName, size.width, size.height, mode, nearest, correction)
-                val packets = Protocol.createGifPackets(converted.data, ble.blePacketSize, index)
-                runOnUiThread { updateProgress(0, packets.size) }
-                ble.io {
-                    try {
-                        if (!ble.isConnected) {
-                            endProgress()
-                            setStatus("Not connected — scan and connect first.")
-                            return@io
-                        }
-                        val ok = ble.sendUploadPackets(packets) { done, total -> updateProgress(done, total) }
-                        endProgress()
-                        setStatus(
-                            when {
-                                ok -> "GIF sent: ${converted.frameCount} frames, ${converted.data.size / 1024} KB."
-                                ble.uploadCancelled -> "GIF upload cancelled."
-                                else -> "GIF upload failed — the display did not confirm it."
-                            }
-                        )
-                        if (ok) resendLast = { sendGif() }
-                    } catch (e: Exception) {
-                        endProgress()
-                        setStatus("GIF failed: ${e.message}")
-                    }
-                }
-            } catch (e: Exception) {
-                endProgress()
-                setStatus("GIF failed: ${e.message}")
-            }
+        startUpload("Sending GIF", prepare = {
+            gifUpload(convertGifCached(src, size.width, size.height, mode, nearest, correction), "GIF", index)
+        }) {
+            if (index in 0..11 && name != null) recordSlotItem(index, name)
+            resendLast = { sendGif() }
         }
     }
 
+    private fun gifUpload(converted: ByteArray, what: String, index: Int): Upload = packetUpload(
+        Protocol.createGifPackets(converted, ble.blePacketSize, index), sentMessage(what, index), framesOf(converted),
+    )
+
     private fun sendText() {
-        val text = textInputView?.text?.toString() ?: ""
-        if (text.isEmpty()) {
+        val text = textInputView?.text?.toString().orEmpty()
+        if (text.isBlank()) {
             setStatus("Type a text first.")
             return
         }
+        prefs.edit().putString("last_text", text).apply()
         val mode = textModePos
         val colorMode = textColorPos
         val speed = textSpeedRow?.value ?: 95
-        val large = textLargeToggle?.checked ?: false
-        val correction = getCorrection()
-        val rgbColor = correctedChosenColor()
-        val whiteBalanced = correction.applyToRgb(255, 255, 255)
-        beginProgress("Sending text")
-        bg {
-            try {
-                val bitmaps = TextRenderer.renderTextBitmaps(text, large)
-                val color = if (colorMode == 1) rgbColor else whiteBalanced
-                val packet = Protocol.textCommand(
-                    bitmaps, text.length, mode, speed, colorMode, color,
-                    textBgMode = 0, textBgColor = intArrayOf(0, 0, 0),
-                )
-                ble.io {
-                    try {
-                        if (!ble.isConnected) {
-                            endProgress()
-                            setStatus("Not connected — scan and connect first.")
-                            return@io
-                        }
-                        val ok = ble.sendBytesBlocking(packet)
-                        endProgress()
-                        setStatus(if (ok) "Text sent." else "Text could not be sent.")
-                        if (ok) resendLast = { sendText() }
-                    } catch (e: Exception) {
-                        endProgress()
-                        setStatus("Text failed: ${e.message}")
-                    }
-                }
-            } catch (e: Exception) {
-                endProgress()
-                setStatus("Text failed: ${e.message}")
-            }
+        // panels with fewer than 32 rows show nothing with the large cells, a 16x16 even crashes
+        val large = (textLargeToggle?.checked ?: false) && currentScreenSize().height >= 32
+        val color = if (colorMode == 1) correctedChosenColor() else getCorrection().applyToRgb(255, 255, 255)
+        startUpload("Sending text", prepare = {
+            val glyphs = TextRenderer.glyphs(text)
+            val packet = Protocol.textCommand(
+                TextRenderer.renderTextBitmaps(glyphs, large), glyphs.size, mode, speed, colorMode, color,
+                textBgMode = 0, textBgColor = intArrayOf(0, 0, 0),
+            )
+            Upload("Text sent.") { client -> client.sendBytesBlocking(packet) }
+        }) {
+            resendLast = { sendText() }
         }
     }
 
     private fun sendClock() {
-        val style = clockStylePos
-        val date = clockDateToggle?.checked ?: true
-        val h24 = clock24Toggle?.checked ?: true
         val c = correctedChosenColor()
+        val command = Protocol.clockCommand(
+            clockStylePos, clockDateToggle?.checked ?: true, clock24Toggle?.checked ?: true, c[0], c[1], c[2],
+        )
         if (!requireConnected()) return
-        ble.io {
-            try {
-                ble.sendCommand(Protocol.setTimeCommand(), waitForAck = false)
-                val ok = ble.sendCommand(Protocol.clockCommand(style, date, h24, c[0], c[1], c[2]))
-                setStatus(if (ok) "Clock shown." else "Clock sent (no/rejected ack).")
-            } catch (e: Exception) {
-                setStatus("Clock failed: ${e.message}")
-            }
-        }
+        val client = ble
+        client.io { client.sendCommand(Protocol.setTimeCommand(), waitForAck = false) }
+        sendCommandUi(command, "Clock shown.") { resendLast = { sendClock() } }
     }
 
-    private fun sendDrawing(auto: Boolean = false) {
-        val view = drawingView
-        if (view == null) {
-            if (!auto) setStatus("Canvas is not ready yet.")
+    private fun sendDrawing() {
+        val view = drawingView ?: return
+        if (!requireConnected()) return
+        if (uploadBusy.get()) {
+            setStatus("Something is still being sent — wait for it, or tap Cancel first.")
             return
         }
-        val byColor = mutableMapOf<Int, MutableList<Pair<Int, Int>>>()
-        val cells = view.cells
-        for (x in cells.indices) {
-            for (y in cells[x].indices) {
-                val color = cells[x][y]
-                if (color != Color.BLACK) byColor.getOrPut(color) { mutableListOf() }.add(x to y)
-            }
-        }
-        for ((x, y) in view.erasedCells.toList()) {
-            byColor.getOrPut(Color.BLACK) { mutableListOf() }.add(x to y)
-        }
-        if (byColor.isEmpty()) {
-            if (!auto) setStatus("Nothing to send — draw something first (or erase something that was sent).")
+        val pixels = view.takeUnsent(everything = true)
+        val total = pixels.values.sumOf { it.size }
+        if (total == 0) {
+            setStatus("Draw something first.")
             return
         }
-        if (auto) {
-            if (!ble.isConnected) return
-        } else if (!requireConnected()) return
-        if (!auto) beginProgress("Sending drawing")
-        ble.io {
-            try {
-                var ok = true
-                var sent = 0
-                val total = byColor.values.sumOf { it.size }
-                for ((color, points) in byColor) {
-                    val commands = Protocol.graffitiCommands(Color.red(color), Color.green(color), Color.blue(color), points)
-                    for (cmd in commands) {
-                        if (ble.uploadCancelled) {
-                            endProgress()
-                            setStatus("Drawing send cancelled.")
-                            return@io
-                        }
-                        if (!ble.sendCommand(cmd)) ok = false
-                        sent += points.size
-                        runOnUiThread { updateProgress(sent.coerceAtMost(total), total) }
-                    }
+        startUpload("Sending drawing", prepare = {
+            Upload("Drawing sent.") { client ->
+                val ok = try {
+                    sendPixels(client, pixels, cancellable = true) { sent -> updateProgress(sent, total) }
+                } catch (_: IllegalStateException) {
+                    false // the connection was lost
                 }
-                if (ok) runOnUiThread { drawingView?.erasedCells?.clear() }
-                endProgress()
-                setStatus(if (ok) "Drawing sent." else "Drawing sent with problems — see the status above.")
-                if (ok) resendLast = { sendDrawing() }
-            } catch (e: Exception) {
-                endProgress()
-                setStatus("Drawing failed: ${e.message}")
+                if (!ok) runOnUiThread { view.markUnsent(pixels.values.flatten()) }
+                ok
             }
+        }) {
+            resendLast = { sendDrawing() }
         }
     }
 
@@ -3729,145 +3886,99 @@ class MainActivity : Activity() {
 
     private fun sendAlarm() {
         val slot = alarmSlotPos
-        val hour = alarmHourRow?.value ?: 7
-        val minute = alarmMinRow?.value ?: 30
+        val hour = alarmHour
+        val minute = alarmMinute
         val weekdays = alarmWeekdays.toSet()
         val ring = RING_DURATIONS[alarmRingPos]
         val buzzer = alarmBuzzerToggle?.checked ?: true
-        val srcGif = gifBytes
-        val srcBitmap = sourceBitmap
-        if (srcGif == null && srcBitmap == null) {
-            setStatus("Choose a picture or a GIF first (Picture / Animation editor).")
+        val gif = gifBytes.takeIf { lastMediaIsGif }
+        val picture = sourceBitmap
+        if (gif == null && picture == null) {
+            setStatus("Open a picture or a GIF first — the alarm shows it.")
             return
         }
         val size = currentScreenSize()
         val correction = getCorrection()
-        val nearest = gifPixelToggle?.checked ?: true
-        if (!requireConnected()) return
-        beginProgress("Setting alarm")
-        bg {
-            try {
-                val gifData: ByteArray = when {
-                    srcGif != null -> convertGifCached(
-                        srcGif, gifSourceName, size.width, size.height,
-                        ImageConverter.ResizeMode.FIT, nearest, correction,
-                    ).data
-                    else -> {
-                        val corrected = ImageConverter.correctedBitmap(
-                            srcBitmap!!, size.width, size.height,
-                            ImageConverter.ResizeMode.FIT, nearest, correction,
-                        )
-                        try {
-                            GifConverter.encodeStill(corrected)
-                        } finally {
-                            corrected.recycle()
-                        }
-                    }
-                }
-                val packets = Protocol.createAlarmPackets(
-                    gifData, slot, Protocol.alarmFlags(true, weekdays), hour, minute, ring, buzzer, ble.blePacketSize,
+        val fit = ImageConverter.ResizeMode.FIT
+        startUpload("Setting alarm", prepare = {
+            val data = if (gif != null) {
+                convertGifCached(gif, size.width, size.height, fit, gifPixelToggle?.checked ?: true, correction)
+            } else {
+                GifConverter.encodeStill(
+                    ImageConverter.correctedBitmap(
+                        picture!!, size.width, size.height, fit, picPixelToggle?.checked ?: false, correction,
+                    )
                 )
-                runOnUiThread { updateProgress(0, packets.size) }
-                ble.io {
-                    try {
-                        if (!ble.isConnected) {
-                            endProgress()
-                            setStatus("Not connected — scan and connect first.")
-                            return@io
-                        }
-                        // the device only rings at the real time, and it loses it without power
-                        ble.sendCommand(Protocol.setTimeCommand(), waitForAck = false)
-                        val ok = ble.sendUploadPackets(packets) { done, total -> updateProgress(done, total) }
-                        endProgress()
-                        setStatus(
-                            when {
-                                ok -> "Alarm set for %02d:%02d (slot %d). It shows a preview now.".format(hour, minute, slot)
-                                ble.uploadCancelled -> "Alarm upload cancelled."
-                                else -> "Alarm upload failed — the display did not confirm it."
-                            }
-                        )
-                    } catch (e: Exception) {
-                        endProgress()
-                        setStatus("Alarm failed: ${e.message}")
-                    }
-                }
-            } catch (e: Exception) {
-                endProgress()
-                setStatus("Alarm failed: ${e.message}")
             }
-        }
+            packetUpload(
+                Protocol.createAlarmPackets(
+                    data, slot, Protocol.alarmFlags(true, weekdays), hour, minute, ring, buzzer, ble.blePacketSize,
+                ),
+                "Alarm set for %02d:%02d. The panel shows a preview now.".format(hour, minute),
+                // the device only rings at the real time, and it loses it without power
+                before = { client -> client.sendCommand(Protocol.setTimeCommand(), waitForAck = false) },
+            )
+        }) { }
     }
 
     // ------------------------------------------------------------------ cloud
 
-    private fun fetchCloudPage(pageToFetch: Int, afterLoad: ((Int) -> Unit)? = null) {
-        if (cloudFetching) {
-            setStatus("A cloud fetch is already running…")
-            return
-        }
+    private fun cloudPageText(): String =
+        if (cloudTotalCount > 0) "Page $cloudPageNumber of $cloudTotalPages · $cloudTotalCount items" else ""
+
+    /** Shows a page of the current category. Only the newest request may change the screen. */
+    private fun fetchCloudPage(pageToFetch: Int, reload: Boolean = false, afterLoad: ((Int) -> Unit)? = null) {
         val category = CloudGallery.CATEGORIES.getOrNull(cloudCategoryPos)?.first ?: return
-        val sz = currentScreenSize()
-        // Cached page (from an earlier visit or the background prefetch): instant, no progress bar.
-        cloudListCache[cloudListKey(category, pageToFetch, sz.width, sz.height)]?.let { cached ->
-            cloudItems = cached.items
-            cloudPageNumber = cached.page
-            cloudTotalPages = cached.totalPages
-            cloudPageLabel?.text = "${cached.page}/${cached.totalPages} · ${cached.totalCount}"
-            cloudAdapter?.notifyDataSetChanged()
-            cloudGridView?.setSelection(0)
-            loadCloudThumbnails(cached.items)
-            maybeStartCloudPrefetch()
-            afterLoad?.invoke(cached.items.size)
+        val size = currentScreenSize()
+        val key = cloudListKey(category, pageToFetch, size.width, size.height)
+        val request = ++cloudRequest
+        val cached = cloudListCache[key]
+        if (cached != null && !reload) {
+            cloudFetching = false
+            showCloudPage(cached, afterLoad)
             return
         }
-        // Not cached — fetch from vendor (rate-limited). The page label is the
-        // only loading indicator; no progress strip for a list request.
         cloudFetching = true
-        cloudPageLabel?.text = "…"
+        cloudPageLabel?.text = "Loading…"
         bg {
             try {
-                val result = CloudGallery.listItems(category, sz.width, sz.height, pageToFetch)
-                cloudItems = result.items
-                cloudPageNumber = result.page
-                cloudTotalPages = result.totalPages
-                cloudListCache[cloudListKey(category, pageToFetch, sz.width, sz.height)] = result
-                runOnUiThread {
-                    cloudPageLabel?.text = "${result.page}/${result.totalPages} · ${result.totalCount}"
-                    cloudAdapter?.notifyDataSetChanged()
-                    cloudGridView?.setSelection(0)
-                    cloudFetching = false
-                    if (result.items.isNotEmpty()) loadCloudThumbnails(result.items)
-                    maybeStartCloudPrefetch()
-                    afterLoad?.invoke(result.items.size)
-                }
+                val page = CloudGallery.listItems(category, size.width, size.height, pageToFetch)
+                cloudListCache[key] = page
+                runOnUiThread { if (request == cloudRequest) showCloudPage(page, afterLoad) }
             } catch (e: Exception) {
                 runOnUiThread {
+                    if (request != cloudRequest) return@runOnUiThread
                     cloudFetching = false
-                    cloudPageLabel?.text = "Could not load"
+                    cloudPageLabel?.text = "Could not load — tap refresh"
+                    setStatus("Cloud gallery failed: ${e.message}")
                 }
-                setStatus("Cloud gallery failed: ${e.message}")
             }
         }
     }
 
+    private fun showCloudPage(page: CloudGallery.Page, afterLoad: ((Int) -> Unit)?) {
+        cloudFetching = false
+        cloudItems = page.items
+        cloudPageNumber = page.page
+        cloudTotalPages = page.totalPages
+        cloudTotalCount = page.totalCount
+        cloudPageLabel?.text = if (page.items.isEmpty()) "Nothing here for this panel size" else cloudPageText()
+        cloudAdapter?.notifyDataSetChanged()
+        cloudGridView?.setSelection(0)
+        loadCloudThumbnails(page.items)
+        maybeStartCloudPrefetch()
+        afterLoad?.invoke(page.items.size)
+    }
+
+    private fun isGif(bytes: ByteArray): Boolean =
+        bytes.size >= 6 && bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte()
+
     private fun decodeCloudPreview(bytes: ByteArray): Bitmap? {
-        val gif = bytes.size >= 6 && bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte()
-        var frame: Bitmap? = null
-        if (gif) {
-            try {
-                GifDecoder.decode(bytes) { bitmap, _ ->
-                    if (frame == null) frame = bitmap.copy(Bitmap.Config.ARGB_8888, false)
-                }
-            } catch (_: Exception) {
-            }
-        } else {
-            frame = try {
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            } catch (_: Exception) {
-                null
-            }
-        }
-        val src = frame ?: return null
+        val src = try {
+            if (isGif(bytes)) GifDecoder.posterFrame(bytes) else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (_: Exception) {
+            null
+        } ?: return null
         // Square 96px thumbnail, nearest-neighbor to keep pixels crisp; bake a subtle grid
         // aligned to the animation's real pixel size so previews read as an LED matrix.
         val cols = src.width
@@ -3882,7 +3993,7 @@ class MainActivity : Activity() {
         val left = (wanted - drawW) / 2
         val top = (wanted - drawH) / 2
         canvas.drawBitmap(src, null, Rect(left, top, left + drawW, top + drawH), paint)
-        frame.recycle()
+        src.recycle()
         return addCloudGrid(out, cols, rows, left.toFloat(), top.toFloat(), drawW, drawH)
     }
 
@@ -3931,7 +4042,7 @@ class MainActivity : Activity() {
     /** Rebuilds every cached preview with the current grid using the cached vendor bytes — no network needed. */
     private fun updateCloudThumbCache() {
         setStatus("Updating cloud previews…")
-        cloudPreviewExecutor.execute {
+        runOn(cloudPreviewExecutor) {
             var rebuilt = 0
             var failed = 0
             val dir = cloudThumbDir()
@@ -3960,13 +4071,14 @@ class MainActivity : Activity() {
             runOnUiThread {
                 settingsCloudCacheText?.text = cloudCacheSummary()
                 cloudAdapter?.notifyDataSetChanged()
-                setStatus("Updated $rebuilt cloud previews${if (failed > 0) ", $failed failed" else ""}.")
+                setStatus("Updated $rebuilt cloud previews${if (failed > 0) ", $failed unreadable" else ""}.", KIND_SUCCESS)
             }
         }
     }
 
     /** Drops all on-disk and in-memory cloud caches; pages and previews re-download on demand. */
     private fun clearCloudCache() {
+        cloudThumbGeneration++ // a loader that is still running would bring files back
         for (name in listOf(CLOUD_THUMB_DIR, CLOUD_THUMB_LEGACY_DIR, "cloud-raw")) {
             File(cacheDir, name).deleteRecursively()
         }
@@ -3988,9 +4100,27 @@ class MainActivity : Activity() {
 
     private fun saveCloudRaw(item: CloudGallery.Item, bytes: ByteArray) {
         try {
-            cloudRawFile(item).writeBytes(bytes)
+            MediaCache.writeAtomically(cloudRawFile(item), bytes)
+            MediaCache.trim(File(cacheDir, "cloud-raw"), MAX_CLOUD_RAW_BYTES)
         } catch (_: Exception) {
         }
+    }
+
+    /** The bytes of an item from memory, disk or the server, in this order. Blocks. */
+    private fun cloudBytes(item: CloudGallery.Item): ByteArray {
+        cloudRawCache.get(item.fileId)?.let { return it }
+        val bytes = cloudRawBytes(item) ?: CloudGallery.download(item).also { saveCloudRaw(item, it) }
+        cloudRawCache.put(item.fileId, bytes)
+        return bytes
+    }
+
+    /** Makes the preview of an item, in memory and on disk. Blocks. */
+    private fun makeCloudThumb(item: CloudGallery.Item) {
+        val preview = decodeCloudPreview(cloudBytes(item)) ?: return
+        cloudThumbCache.put(item.fileId, preview)
+        val png = ByteArrayOutputStream().also { preview.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        MediaCache.writeAtomically(cloudThumbFile(item.fileId), png.toByteArray())
+        MediaCache.trim(cloudThumbDir(), MAX_CLOUD_THUMB_BYTES)
     }
 
     private fun cloudRawBytes(item: CloudGallery.Item): ByteArray? {
@@ -4007,55 +4137,32 @@ class MainActivity : Activity() {
         "$category:$page:${w}x$h"
 
     /**
-     * Walks every category and page in the background (rate-limited by the
-     * vendor API), caching the lists and each animation's thumbnail + raw file
-     * on disk — so browsing any category later is instant. Runs once per
-     * app session; a fully cached library costs only a few list requests.
+     * Fetches the first pages of every category with their previews in the background, so
+     * switching categories is instant. Only on Wi-Fi: this is some megabytes the user did not
+     * ask for. And only a few pages: the server belongs to someone else.
      */
     private fun maybeStartCloudPrefetch() {
         if (cloudPrefetchStarted) return
+        val network = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (network == null || network.isActiveNetworkMetered) return
         cloudPrefetchStarted = true
-        cloudPrefetchExecutor.execute {
-            val sz = currentScreenSize()
-            var consecutiveFailures = 0
-            for ((_, categoryPair) in CloudGallery.CATEGORIES.withIndex()) {
-                if (consecutiveFailures >= 5) return@execute
-                val category = categoryPair.first
-                var page = 1
-                var totalPages = 1
-                while (page <= totalPages && consecutiveFailures < 5) {
-                    val key = cloudListKey(category, page, sz.width, sz.height)
-                    val cached = cloudListCache[key]
-                    val result = cached ?: try {
-                        CloudGallery.listItems(category, sz.width, sz.height, page)
-                    } catch (_: Exception) {
-                        null
-                    }
-                    if (result == null) {
-                        consecutiveFailures++
-                        page++
-                        continue
-                    }
-                    consecutiveFailures = 0
-                    if (cached == null) cloudListCache[key] = result
-                    totalPages = result.totalPages
-                    for (item in result.items) {
-                        if (cloudThumbFile(item.fileId).exists()) continue
-                        try {
-                            val bytes = cloudRawBytes(item) ?: CloudGallery.download(item)
-                            saveCloudRaw(item, bytes)
-                            val preview = decodeCloudPreview(bytes) ?: continue
-                            cloudThumbCache.put(item.fileId, preview)
-                            try {
-                                java.io.FileOutputStream(cloudThumbFile(item.fileId)).use { out ->
-                                    preview.compress(Bitmap.CompressFormat.PNG, 100, out)
-                                }
-                            } catch (_: Exception) {
-                            }
-                        } catch (_: Exception) {
+        val size = currentScreenSize()
+        runOn(cloudPrefetchExecutor) {
+            var failures = 0
+            for (page in 1..PREFETCH_PAGES) {
+                for ((category, _) in CloudGallery.CATEGORIES) {
+                    val key = cloudListKey(category, page, size.width, size.height)
+                    try {
+                        val list = cloudListCache[key]
+                            ?: CloudGallery.listItems(category, size.width, size.height, page).also { cloudListCache[key] = it }
+                        for (item in list.items) {
+                            if (isDestroyed || network.isActiveNetworkMetered) return@runOn
+                            if (!cloudThumbFile(item.fileId).exists()) makeCloudThumb(item)
                         }
+                        failures = 0
+                    } catch (_: Exception) {
+                        if (isDestroyed || ++failures >= 3) return@runOn
                     }
-                    page++
                 }
             }
         }
@@ -4075,32 +4182,15 @@ class MainActivity : Activity() {
 
     private fun loadCloudThumbnails(items: List<CloudGallery.Item>) {
         val generation = ++cloudThumbGeneration
-        val pending = items.filter {
-            cloudThumbCache.get(it.fileId) == null && !cloudThumbFile(it.fileId).exists()
-        }
-        if (pending.isEmpty()) return
-        cloudPreviewExecutor.execute {
-            for (item in pending) {
-                if (generation != cloudThumbGeneration) return@execute
+        runOn(cloudPreviewExecutor) {
+            for (item in items) {
+                if (generation != cloudThumbGeneration || isDestroyed) return@runOn
+                if (cloudThumbCache.get(item.fileId) != null) continue
                 try {
-                    val cached = cloudRawCache.get(item.fileId)
-                    val bytes = cached ?: cloudRawBytes(item) ?: CloudGallery.download(item)
-                    if (cached == null) {
-                        cloudRawCache.put(item.fileId, bytes)
-                        saveCloudRaw(item, bytes)
-                    }
-                    val preview = decodeCloudPreview(bytes) ?: continue
-                    cloudThumbCache.put(item.fileId, preview)
-                    try {
-                        java.io.FileOutputStream(cloudThumbFile(item.fileId)).use { out ->
-                            preview.compress(Bitmap.CompressFormat.PNG, 100, out)
-                        }
-                    } catch (_: Exception) {
-                    }
-                    if (generation == cloudThumbGeneration) {
-                        runOnUiThread { cloudAdapter?.notifyDataSetChanged() }
-                    }
+                    loadCloudThumbFromDisk(item.fileId) ?: makeCloudThumb(item)
+                    runOnUiThread { if (generation == cloudThumbGeneration) cloudAdapter?.notifyDataSetChanged() }
                 } catch (_: Exception) {
+                    // keeps its placeholder; opening the item says what is wrong
                 }
             }
         }
@@ -4151,7 +4241,6 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        cloudViewerImage = image
         stage.addView(image)
         panel.addView(stage)
 
@@ -4174,7 +4263,7 @@ class MainActivity : Activity() {
             }
         val canPrev = cloudViewerIndex > 0 || cloudPageNumber > 1
         val canNext = cloudViewerIndex < cloudItems.lastIndex || cloudPageNumber < cloudTotalPages
-        row.addView(viewerButton("<", PixelTheme.BTN_SECONDARY, 0.55f) {
+        row.addView(viewerButton("‹", PixelTheme.BTN_SECONDARY, 0.55f) {
             if (cloudViewerIndex > 0) {
                 showCloudItemViewer(cloudViewerIndex - 1)
             } else if (cloudPageNumber > 1) {
@@ -4183,8 +4272,9 @@ class MainActivity : Activity() {
         }.apply {
             isEnabled = canPrev
             alpha = if (canPrev) 1f else 0.4f
+            contentDescription = "Previous animation"
         })
-        row.addView(viewerButton(">", PixelTheme.BTN_SECONDARY, 0.55f) {
+        row.addView(viewerButton("›", PixelTheme.BTN_SECONDARY, 0.55f) {
             if (cloudViewerIndex < cloudItems.lastIndex) {
                 showCloudItemViewer(cloudViewerIndex + 1)
             } else if (cloudPageNumber < cloudTotalPages) {
@@ -4193,6 +4283,7 @@ class MainActivity : Activity() {
         }.apply {
             isEnabled = canNext
             alpha = if (canNext) 1f else 0.4f
+            contentDescription = "Next animation"
         })
         row.addView(viewerButton("Send…", PixelTheme.GREEN_DARK, 1.15f) {
             val current = cloudItems.getOrNull(cloudViewerIndex) ?: return@viewerButton
@@ -4202,13 +4293,9 @@ class MainActivity : Activity() {
             saveCloudItemToLibrary(item)
         })
 
-        showOverlay(panel)
-        val cachedFrames = cloudViewerFrameCache.get(item.fileId)
-        if (cachedFrames != null) {
-            playCloudFrames(image, cachedFrames, 0)
-        } else {
-            startCloudViewerAnimation(item)
-        }
+        showOverlay(panel) // closes the previous item, so the new image is set after it
+        cloudViewerImage = image
+        startCloudViewerAnimation(item)
     }
 
     private fun stopCloudViewerAnimation() {
@@ -4217,49 +4304,25 @@ class MainActivity : Activity() {
     }
 
     private fun startCloudViewerAnimation(item: CloudGallery.Item) {
-        stopCloudViewerAnimation()
         val image = cloudViewerImage ?: return
-        val cachedFrames = cloudViewerFrameCache.get(item.fileId)
-        if (cachedFrames != null) {
-            playCloudFrames(image, cachedFrames, 0)
+        val wantedId = item.fileId
+        cloudViewerFrameCache.get(wantedId)?.let {
+            playCloudFrames(image, it, 0)
             return
         }
-        image.setImageBitmap(null)
-        val wantedId = item.fileId
+        image.setImageBitmap(cloudThumbCache.get(wantedId)) // until the animation is there
         bg {
             try {
-                val bytes = cloudRawCache.get(wantedId) ?: cloudRawBytes(item) ?: CloudGallery.download(item)
-                cloudRawCache.put(wantedId, bytes)
-                if (bytes.size >= 6 && bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte()) {
-                    val frames = mutableListOf<Pair<Bitmap, Int>>()
-                    GifDecoder.decode(bytes) { bmp, delayMs ->
-                        frames.add(bmp.copy(Bitmap.Config.ARGB_8888, false) to delayMs)
-                    }
-                    if (frames.isNotEmpty()) {
-                        cloudViewerFrameCache.put(wantedId, frames)
-                        runOnUiThread {
-                            val current = cloudItems.getOrNull(cloudViewerIndex)
-                            if (current?.fileId == wantedId && cloudViewerImage === image) {
-                                playCloudFrames(image, frames, 0)
-                            }
-                        }
-                        return@bg
-                    }
+                val bytes = cloudBytes(item)
+                val frames = if (isGif(bytes)) framesOf(bytes) else listOf(
+                    (BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: throw IllegalArgumentException("not a picture")) to 1000
+                )
+                cloudViewerFrameCache.put(wantedId, frames)
+                runOnUiThread {
+                    if (cloudViewerImage === image && image.isAttachedToWindow) playCloudFrames(image, frames, 0)
                 }
-                val still = try {
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                } catch (_: Exception) {
-                    null
-                }
-                if (still != null) {
-                    runOnUiThread {
-                        val current = cloudItems.getOrNull(cloudViewerIndex)
-                        if (current?.fileId == wantedId && cloudViewerImage === image) {
-                            image.setImageBitmap(still)
-                        }
-                    }
-                }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                setStatus("Could not load animation #$wantedId: ${e.message}")
             }
         }
     }
@@ -4269,7 +4332,8 @@ class MainActivity : Activity() {
         stopCloudViewerAnimation()
         val index = startAt % frames.size
         image.setImageBitmap(frames[index].first)
-        val delayMs = frames[index].second.coerceIn(20, 1000).toLong()
+        if (frames.size == 1) return
+        val delayMs = GifEncoder.normalizeDelayMs(frames[index].second).toLong()
         val next = Runnable { playCloudFrames(image, frames, index + 1) }
         cloudViewerPlayRunnable = next
         mainHandler.postDelayed(next, delayMs)
@@ -4279,18 +4343,22 @@ class MainActivity : Activity() {
         setStatus("Saving animation #${item.fileId}…")
         bg {
             try {
-                val bytes = cloudRawCache.get(item.fileId) ?: cloudRawBytes(item) ?: CloudGallery.download(item)
-                cloudRawCache.put(item.fileId, bytes)
-                val file = saveToLibrary(bytes, "cloud-${item.fileId}.${item.format.ifEmpty { "gif" }}")
+                val file = keepCloudItem(item)
                 runOnUiThread {
                     refreshLibrary()
-                    setStatus("Saved ${file.name} to My Material.")
                     preprocessLibraryFile(file)
+                    setStatus("Animation saved to My Material.", KIND_SUCCESS)
                 }
             } catch (e: Exception) {
-                runOnUiThread { setStatus("Save failed: ${e.message}") }
+                setStatus("Save failed: ${e.message}")
             }
         }
+    }
+
+    /** The item as a file of My Material; saved once, however often it is sent. Blocks. */
+    private fun keepCloudItem(item: CloudGallery.Item): File {
+        val name = "cloud-${item.fileId}.${item.format.ifEmpty { "gif" }}"
+        return libraryDir().listFiles()?.firstOrNull { displayName(it.name) == name } ?: saveToLibrary(cloudBytes(item), name)
     }
 
     private fun showCloudItemActions(item: CloudGallery.Item) {
@@ -4307,58 +4375,23 @@ class MainActivity : Activity() {
         val size = currentScreenSize()
         val correction = getCorrection()
         val index = destinationIndex(slotPos)
-        if (index in 0..11) recordSlotItem(index, "c:${item.fileId}")
-        beginProgress("Downloading cloud animation #${item.fileId}…")
-        bg {
-            try {
-                val bytes = cloudRawCache.get(item.fileId) ?: cloudRawBytes(item) ?: CloudGallery.download(item)
-                cloudRawCache.put(item.fileId, bytes)
-                try {
-                    saveToLibrary(bytes, "cloud-${item.fileId}.${item.format.ifEmpty { "gif" }}")
-                    refreshLibrary()
-                } catch (_: Exception) {
-                }
-                if (!ble.isConnected) {
-                    endProgress()
-                    setStatus("Downloaded, but not connected — scan and connect, then send it from My Material.")
-                    return@bg
-                }
-                runOnUiThread {
-                    progressLabelBase = "Sending cloud animation"
-                    progressLabelView?.text = "Sending cloud animation…"
-                }
-                val converted = convertGifCached(
-                    bytes, "cloud-${item.fileId}", size.width, size.height,
-                    ImageConverter.ResizeMode.FIT, nearest = true, correction,
+        val fit = ImageConverter.ResizeMode.FIT
+        startUpload("Sending animation", prepare = {
+            val file = keepCloudItem(item)
+            if (isGif(cloudBytes(item))) {
+                gifUpload(convertGifCached(cloudBytes(item), size.width, size.height, fit, true, correction), "Animation", index)
+            } else {
+                val picture = PictureLoader.decode(MAX_PICTURE_SIDE) { file.inputStream() }
+                val shown = ImageConverter.correctedBitmap(picture, size.width, size.height, fit, true, correction)
+                packetUpload(
+                    Protocol.createStaticImagePackets(ImageConverter.bitmapToRgbBytes(shown), ble.blePacketSize, index),
+                    sentMessage("Picture", index), listOf(shown to 0),
                 )
-                val packets = Protocol.createGifPackets(converted.data, ble.blePacketSize, index)
-                runOnUiThread { updateProgress(0, packets.size) }
-                ble.io {
-                    try {
-                        if (!ble.isConnected) {
-                            endProgress()
-                            setStatus("Not connected — scan and connect first.")
-                            return@io
-                        }
-                        val ok = ble.sendUploadPackets(packets) { done, total -> updateProgress(done, total) }
-                        endProgress()
-                        setStatus(
-                            when {
-                                ok -> "Cloud animation sent: ${converted.frameCount} frames, ${converted.data.size / 1024} KB."
-                                ble.uploadCancelled -> "Cloud upload cancelled."
-                                else -> "Cloud animation upload failed — the display did not confirm it."
-                            }
-                        )
-                        if (ok) resendLast = { downloadCloudAndSend(item, slotPos) }
-                    } catch (e: Exception) {
-                        endProgress()
-                        setStatus("Cloud send failed: ${e.message}")
-                    }
-                }
-            } catch (e: Exception) {
-                endProgress()
-                setStatus("Cloud send failed: ${e.message}")
             }
+        }) {
+            refreshLibrary()
+            if (index in 0..11) recordSlotItem(index, "c:${item.fileId}")
+            resendLast = { downloadCloudAndSend(item, slotPos) }
         }
     }
 
@@ -4381,32 +4414,44 @@ class MainActivity : Activity() {
         return clean.ifEmpty { "media" }
     }
 
+    private fun sizeText(bytes: Number): String = when (val n = bytes.toLong()) {
+        in 0 until 1024 -> "$n B"
+        in 1024 until 1024 * 1024 -> "${n / 1024} KB"
+        else -> String.format(Locale.getDefault(), "%.1f MB", n / 1048576.0)
+    }
+
+    /** The name the user knows: without the time stamp that keeps the files apart. */
+    private fun displayName(fileName: String): String = fileName.replace(Regex("^\\d{13}-"), "")
+
     private fun saveToLibrary(bytes: ByteArray, suggestedName: String, folder: File = libraryDir()): File {
         if (!folder.exists()) folder.mkdirs()
         val file = File(folder, "${System.currentTimeMillis()}-${sanitizeFileName(suggestedName)}")
-        file.writeBytes(bytes)
+        MediaCache.writeAtomically(file, bytes)
         return file
     }
 
-    private fun copyUriToLibrary(uri: Uri, suggestedName: String, folder: File = libraryDir()): File? {
-        if (!folder.exists()) folder.mkdirs()
+    private fun copyUriToLibrary(
+        uri: Uri, suggestedName: String, folder: File = libraryDir(), maxBytes: Long = MAX_LIBRARY_FILE_BYTES,
+    ): File {
         val file = File(folder, "${System.currentTimeMillis()}-${sanitizeFileName(suggestedName)}")
-        val input = contentResolver.openInputStream(uri) ?: return null
-        var total = 0L
-        input.use { inp ->
-            FileOutputStream(file).use { out ->
-                val buffer = ByteArray(8192)
-                while (true) {
-                    val read = inp.read(buffer)
-                    if (read < 0) break
-                    total += read
-                    if (total > 100L * 1024 * 1024) {
-                        file.delete()
-                        return null
+        val input = contentResolver.openInputStream(uri) ?: throw IllegalArgumentException("the file could not be opened")
+        try {
+            input.use { source ->
+                FileOutputStream(file).use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = source.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        require(total <= maxBytes) { "it is larger than ${maxBytes / (1024 * 1024)} MB" }
+                        out.write(buffer, 0, read)
                     }
-                    out.write(buffer, 0, read)
                 }
             }
+        } catch (e: Exception) {
+            file.delete() // half a file would show up in My Material
+            throw e
         }
         return file
     }
@@ -4528,8 +4573,8 @@ class MainActivity : Activity() {
         val items = mutableListOf<ActionItem>()
         when (entry.kind) {
             "AUDIO" -> items.add(ActionItem("Play in Rhythm") {
-                loadAudioFile(entry.file)
                 showTab(3)
+                playLibraryTrack(entry.file)
             })
             "GIF" -> {
                 items.add(ActionItem("Use as GIF") { useAsGif(entry.file) })
@@ -4539,57 +4584,42 @@ class MainActivity : Activity() {
         }
         items.add(ActionItem("Delete", danger = true) {
             showConfirmDialog(
-                "Delete ${entry.file.name}?",
+                "Delete ${displayName(entry.file.name)}?",
                 "This removes the file from My Material. The panel is not changed.",
                 "Delete",
             ) {
                 bg {
                     val deleted = entry.file.delete()
                     refreshLibrary()
-                    setStatus(if (deleted) "Deleted ${entry.file.name}." else "Could not delete ${entry.file.name}.")
+                    val name = displayName(entry.file.name)
+                    setStatus(if (deleted) "Deleted $name." else "Could not delete $name.")
                 }
             }
         })
         showActionSheet(
-            entry.file.name,
-            "${entry.kind.lowercase(Locale.ROOT)} · ${entry.file.length() / 1024} KB",
+            displayName(entry.file.name),
+            "${entry.kind.lowercase(Locale.ROOT)} · ${sizeText(entry.file.length())}",
             items,
         )
     }
 
     private fun useAsPicture(file: File) {
-        setStatus("Loading ${file.name}…")
         bg {
             try {
-                val bmp = decodeSampledFromFile(file)
-                preprocessLibraryFile(file)
-                runOnUiThread {
-                    sourceBitmap?.recycle()
-                    sourceBitmap = bmp
-                    sourceName = file.name
-                    picInfoText?.text = "Picture: ${file.name} (${bmp.width}x${bmp.height})"
-                    schedulePreviewRefresh()
-                    openScreen(SCREEN_PICTURE)
-                    setStatus("Loaded ${file.name} — Picture editor open, press Send picture.")
-                }
+                val bitmap = PictureLoader.decode(MAX_PICTURE_SIDE) { file.inputStream() }
+                runOnUiThread { showPicture(bitmap, file) }
             } catch (e: Exception) {
-                setStatus("Could not load ${file.name}: ${e.message}")
+                setStatus("Could not load ${displayName(file.name)}: ${e.message}")
             }
         }
     }
 
     private fun useAsGif(file: File) {
-        setStatus("Loading ${file.name}…")
-        gifSourceName = file.name
         bg {
             try {
-                require(file.extension.equals("gif", ignoreCase = true)) { "that file is not a GIF" }
-                val bytes = file.readBytes()
-                require(bytes.size <= 20 * 1024 * 1024) { "GIF is larger than 20 MB" }
-                loadGifBytes(bytes)
-                runOnUiThread { openScreen(SCREEN_GIF) }
+                loadGif(file)
             } catch (e: Exception) {
-                setStatus("Could not load ${file.name} as GIF: ${e.message}")
+                setStatus("Could not load ${displayName(file.name)}: ${e.message}")
             }
         }
     }
@@ -4598,8 +4628,8 @@ class MainActivity : Activity() {
     private val libraryThumbInFlight = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
 
     private fun libraryThumbFile(file: File): File {
-        val dir = File(cacheDir, "library-thumbs").apply { if (!exists()) mkdirs() }
-        val key = Integer.toHexString("${file.absolutePath}|${file.length()}|${file.lastModified()}".hashCode())
+        val dir = File(cacheDir, "library-thumbs-v5").apply { if (!exists()) mkdirs() }
+        val key = MediaCache.keyOf(file.absolutePath, file.length(), file.lastModified())
         return File(dir, "$key.png")
     }
 
@@ -4621,14 +4651,9 @@ class MainActivity : Activity() {
         val bmp = decodeThumbnail(file) ?: return null
         thumbCache.put(file.absolutePath, bmp)
         try {
-            java.io.FileOutputStream(disk).use { bmp.compress(Bitmap.CompressFormat.PNG, 90, it) }
-            val files = disk.parentFile?.listFiles()?.sortedBy { it.lastModified() } ?: emptyList()
-            var total = files.sumOf { it.length() }
-            for (f in files) {
-                if (total <= 32L * 1024 * 1024) break
-                total -= f.length()
-                f.delete()
-            }
+            val png = ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 90, it) }
+            MediaCache.writeAtomically(disk, png.toByteArray())
+            disk.parentFile?.let { MediaCache.trim(it, 32L * 1024 * 1024) }
         } catch (_: Exception) {
         }
         return bmp
@@ -4636,28 +4661,21 @@ class MainActivity : Activity() {
 
     private fun decodeThumbnail(file: File): Bitmap? {
         return try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, bounds)
-            var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 144) sample *= 2
-            val options = BitmapFactory.Options().apply { inSampleSize = sample }
-            val decoded = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
+            val decoded = if (file.extension.equals("gif", ignoreCase = true) && file.length() <= MAX_GIF_BYTES) {
+                GifDecoder.posterFrame(file.readBytes())
+            } else {
+                PictureLoader.decode(144) { file.inputStream() }
+            }
             // Aspect-preserving downscale (a forced 144x144 stretches every
             // non-square picture, which showed as distorted grid thumbs).
-            val side = maxOf(decoded.width, decoded.height)
-            if (side <= 144) {
-                decoded
-            } else {
-                val scale = 144f / side
-                val scaled = Bitmap.createScaledBitmap(
-                    decoded,
-                    (decoded.width * scale).toInt().coerceAtLeast(1),
-                    (decoded.height * scale).toInt().coerceAtLeast(1),
-                    true,
-                )
-                if (scaled !== decoded) decoded.recycle()
-                scaled
-            }
+            val scale = 144f / maxOf(decoded.width, decoded.height)
+            if (scale >= 1f) return decoded
+            Bitmap.createScaledBitmap(
+                decoded,
+                (decoded.width * scale).toInt().coerceAtLeast(1),
+                (decoded.height * scale).toInt().coerceAtLeast(1),
+                true,
+            )
         } catch (_: Exception) {
             null
         }
@@ -4665,48 +4683,69 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ music player
 
+    private val playerEvents = object : MusicPlayer.Events {
+        override fun onLoaded(title: String, artist: String, durationMs: Int) {
+            playerTitleView?.text = title
+            playerSubView?.text = artist.ifBlank { "Unknown artist" }
+            playerSeek?.maxValue = durationMs
+            playerSeek?.setValue(0)
+            playerTimeView?.text = timeLabel(0, durationMs)
+        }
+
+        override fun onPlayingChanged(playing: Boolean) {
+            playerPlayButton?.text = if (playing) "Pause" else "Play"
+            updateKeepScreenOn()
+            if (playing) {
+                schedulePlayerProgress()
+                if (ble.isConnected) startPlayerRhythm()
+                else setStatus("Playing. Connect the panel to see the rhythm on it.", KIND_SUCCESS)
+            } else {
+                stopPlayerRhythm()
+            }
+        }
+
+        override fun onCompleted() {
+            if (currentTrackIndex >= 0 && currentTrackIndex + 1 < deviceTracks.size) playDeviceTrack(currentTrackIndex + 1)
+        }
+
+        override fun onError(message: String) = setStatus(message, KIND_ERROR)
+    }
+
     private fun loadAudio(uri: Uri) {
         setStatus("Loading music file…")
         bg {
             try {
-                val name = displayNameFor(uri)
-                val file = copyUriToLibrary(uri, name, audioDir())
-                    ?: throw IllegalArgumentException("the music file could not be read")
-                val (title, artist, durationMs) = audioMeta(file, name)
-                runOnUiThread { setupMediaPlayer(file, title, artist, durationMs) }
+                val file = copyUriToLibrary(uri, displayNameFor(uri), audioDir())
+                refreshLibrary()
+                runOnUiThread { playLibraryTrack(file) }
             } catch (e: Exception) {
                 setStatus("Could not load that music file: ${e.message}")
             }
         }
     }
 
-    private fun loadAudioFile(file: File) {
-        setStatus("Loading ${file.name}…")
+    private fun playLibraryTrack(file: File) {
         bg {
-            try {
-                val (title, artist, durationMs) = audioMeta(file, file.name)
-                runOnUiThread { setupMediaPlayer(file, title, artist, durationMs) }
-            } catch (e: Exception) {
-                setStatus("Could not load ${file.name}: ${e.message}")
+            val (title, artist) = audioMeta(file, displayName(file.name))
+            runOnUiThread {
+                currentTrackIndex = -1
+                player.load(Uri.fromFile(file), title, artist, playWhenReady = true)
             }
         }
     }
 
-    private fun audioMeta(file: File, fallback: String): Triple<String, String, Long> {
-        var title = fallback
-        var artist = ""
-        var durationMs = 0L
+    private fun audioMeta(file: File, fallback: String): Pair<String, String> {
         val retriever = MediaMetadataRetriever()
-        try {
+        return try {
             retriever.setDataSource(file.absolutePath)
-            title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE) ?: fallback
-            artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST) ?: ""
-            durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+            val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+            (title?.takeIf { it.isNotBlank() } ?: fallback) to artist.orEmpty()
         } catch (_: Exception) {
+            fallback to ""
         } finally {
             retriever.release()
         }
-        return Triple(title, artist, durationMs)
     }
 
     private data class DeviceTrack(val uri: Uri, val title: String, val artist: String, val durationMs: Long)
@@ -4739,7 +4778,7 @@ class MainActivity : Activity() {
                 contentResolver.query(
                     MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                     projection,
-                    null,
+                    "${MediaStore.Audio.Media.IS_MUSIC} != 0", // no ringtones and alarms
                     null,
                     "${MediaStore.Audio.Media.TITLE} ASC",
                 )?.use { cursor ->
@@ -4750,7 +4789,7 @@ class MainActivity : Activity() {
                             DeviceTrack(
                                 uri,
                                 cursor.getString(1)?.takeIf { it.isNotBlank() } ?: "Track",
-                                cursor.getString(2) ?: "",
+                                cursor.getString(2)?.takeIf { it != MediaStore.UNKNOWN_STRING } ?: "",
                                 cursor.getLong(3),
                             )
                         )
@@ -4760,142 +4799,55 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 deviceTracks = found
-                musicCountLabel?.text = "${found.size} track(s)"
+                musicCountLabel?.text = trackCountText()
+                fitMusicList()
                 musicEmptyText?.visibility = if (found.isEmpty()) View.VISIBLE else View.GONE
                 musicAdapter?.notifyDataSetChanged()
             }
         }
     }
 
-    private fun setupMediaPlayerUri(uri: Uri, title: String, artist: String, durationMs: Long) {
-        try {
-            stopPlayerRhythm()
-            mediaPlayer?.release()
-            val player = MediaPlayer()
-            player.setDataSource(this, uri)
-            player.prepare()
-            player.setOnCompletionListener {
-                // A queued completion from an already-replaced player must not
-                // overwrite the labels of the newly loaded track.
-                if (mediaPlayer !== player) return@setOnCompletionListener
-                playerPlayButton?.text = "Play"
-                playerSeek?.setValue(playerSeek?.maxValue ?: 0, notify = false)
-                playerTimeView?.text = timeLabel(playerSeek?.maxValue ?: 0, playerSeek?.maxValue ?: 0)
-                stopPlayerRhythm()
-                autoAdvanceMusic()
-            }
-            mediaPlayer = player
-            val actualDuration = if (durationMs > 0) durationMs else player.duration.toLong()
-            playerTitleView?.text = title
-            playerSubView?.text = artist.ifBlank { title }
-            playerSeek?.maxValue = actualDuration.toInt().coerceAtLeast(0)
-            playerSeek?.setValue(0, notify = false)
-            playerPlayButton?.text = "Play"
-            playerTimeView?.text = timeLabel(0, playerSeek?.maxValue ?: 0)
-            schedulePlayerProgress()
-            setStatus("Loaded: $title.")
-        } catch (e: Exception) {
-            setStatus("Could not play that track: ${e.message}")
+    private fun trackCountText(): String =
+        if (deviceTracks.size == 1) "1 track" else "${deviceTracks.size} tracks"
+
+    /** As high as its tracks, up to four; more scroll inside. */
+    private fun fitMusicList() {
+        val box = musicListView?.parent as? View ?: return
+        box.layoutParams = box.layoutParams.apply {
+            height = (PixelTheme.dp(this@MainActivity, 53) * maxOf(1f, resources.configuration.fontScale)).toInt() * deviceTracks.size.coerceAtMost(4)
         }
     }
 
     private fun playDeviceTrack(index: Int) {
         val track = deviceTracks.getOrNull(index) ?: return
         currentTrackIndex = index
-        setupMediaPlayerUri(track.uri, track.title, track.artist, track.durationMs)
-        togglePlayPause()
-    }
-
-    private fun autoAdvanceMusic() {
-        if (currentTrackIndex >= 0 && currentTrackIndex + 1 < deviceTracks.size) {
-            playDeviceTrack(currentTrackIndex + 1)
-        }
-    }
-
-    private fun setupMediaPlayer(file: File, title: String, artist: String, durationMs: Long) {
-        try {
-            currentTrackIndex = -1
-            stopPlayerRhythm()
-            mediaPlayer?.release()
-            val player = MediaPlayer()
-            player.setDataSource(file.absolutePath)
-            player.prepare()
-            player.setOnCompletionListener {
-                if (mediaPlayer !== player) return@setOnCompletionListener
-                playerPlayButton?.text = "Play"
-                playerSeek?.setValue(playerSeek?.maxValue ?: 0, notify = false)
-                playerTimeView?.text = timeLabel(playerSeek?.maxValue ?: 0, playerSeek?.maxValue ?: 0)
-                stopPlayerRhythm()
-                autoAdvanceMusic()
-            }
-            mediaPlayer = player
-            val actualDuration = if (durationMs > 0) durationMs else player.duration.toLong()
-            playerTitleView?.text = title
-            playerSubView?.text = if (artist.isNotEmpty()) artist else file.name
-            playerSeek?.maxValue = actualDuration.toInt().coerceAtLeast(0)
-            playerSeek?.setValue(0, notify = false)
-            playerPlayButton?.text = "Play"
-            playerTimeView?.text = timeLabel(0, playerSeek?.maxValue ?: 0)
-            schedulePlayerProgress()
-            setStatus("Music loaded: $title. Press Play to play it on this phone.")
-        } catch (e: Exception) {
-            setStatus("Could not play that file: ${e.message}")
-        }
+        player.load(track.uri, track.title, track.artist, playWhenReady = true)
     }
 
     private fun togglePlayPause() {
-        val player = mediaPlayer
-        if (player == null) {
-            setStatus("Choose a music file first.")
-            return
-        }
-        try {
-            if (player.isPlaying) {
-                player.pause()
-                playerPlayButton?.text = "Play"
-                stopPlayerRhythm()
-            } else {
-                player.start()
-                playerPlayButton?.text = "Pause"
-                schedulePlayerProgress()
-                if (ble.isConnected) {
-                    startPlayerRhythm(player)
-                } else {
-                    setStatus("Playing. Connect the panel to sync the rhythm to the music.")
-                }
-            }
-        } catch (e: Exception) {
-            setStatus("Playback failed: ${e.message}")
+        when {
+            player.isPlaying -> player.pause()
+            player.isLoaded -> player.play()
+            else -> setStatus("Choose a track first.")
         }
     }
 
     private fun stopPlayer() {
-        try {
-            mediaPlayer?.pause()
-            mediaPlayer?.seekTo(0)
-        } catch (_: Exception) {
-        }
-        stopPlayerRhythm()
-        playerPlayButton?.text = "Play"
-        playerSeek?.setValue(0, notify = false)
-        playerTimeView?.text = timeLabel(0, playerSeek?.maxValue ?: 0)
-        setStatus("Playback stopped. (The live mic rhythm keeps running if started.)")
+        player.stop()
+        playerSeek?.setValue(0)
+        playerTimeView?.text = timeLabel(0, player.durationMs)
     }
 
     private fun schedulePlayerProgress() {
         playerProgressRunnable?.let { playerHandler.removeCallbacks(it) }
         val runnable = object : Runnable {
             override fun run() {
-                val player = mediaPlayer ?: return
-                try {
-                    if (playerSeek?.isScrubbing() != true) {
-                        playerSeek?.setValue(player.currentPosition, notify = false)
-                    }
-                    playerTimeView?.text = timeLabel(player.currentPosition, player.duration)
-                    playerHandler.postDelayed(this, if (player.isPlaying) 250 else 800)
-                } catch (_: Exception) {
-                    // player released concurrently (track change / destroy)
+                if (!player.isPlaying) return
+                if (playerSeek?.isScrubbing() != true) {
+                    playerSeek?.setValue(player.positionMs)
+                    playerTimeView?.text = timeLabel(player.positionMs, player.durationMs)
                 }
+                playerHandler.postDelayed(this, 250)
             }
         }
         playerProgressRunnable = runnable
@@ -4913,10 +4865,7 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ live mic rhythm
 
     private fun startMicRhythm() {
-        if (micRunning) {
-            setStatus("Phone mic rhythm is already running.")
-            return
-        }
+        if (micCapture != null) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             pendingMicStart = true
             micToggleRow?.checked = true
@@ -4928,160 +4877,88 @@ class MainActivity : Activity() {
     }
 
     private fun startMicInternal() {
-        if (micRunning) return
-        val sampleRate = 44100
-        val minBuffer = AudioRecord.getMinBufferSize(
-            sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-        )
-        if (minBuffer <= 0) {
-            micToggleRow?.checked = false
-            setStatus("Microphone recording is not supported on this device.")
-            return
-        }
-        val record = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.MIC, sampleRate,
-                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuffer * 2,
-            )
-        } catch (e: Exception) {
-            micToggleRow?.checked = false
-            setStatus("Microphone could not be opened: ${e.message}")
-            return
-        }
-        if (record.state != AudioRecord.STATE_INITIALIZED) {
-            record.release()
-            micToggleRow?.checked = false
-            setStatus("Microphone could not be initialised on this device.")
-            return
-        }
-        micRecord = record
-        micRunning = true
-        micToggleRow?.checked = true
-        updateMicLevelBlocks(1)
-        record.startRecording()
-        setStatus("Phone mic rhythm running — make some noise!")
-        Thread {
-            try {
-                val buffer = ShortArray(sampleRate / 16) // about 62 ms of audio per chunk
-                var level = 1
-                var lastShown = -1
-                while (micRunning) {
-                    @Suppress("KotlinConstantConditions")
-                    val currentRecord = micRecord ?: break
-                    val readCount = currentRecord.read(buffer, 0, buffer.size)
-                    if (readCount <= 0) continue
-                    // While a track plays, the player's own audio drives the rhythm.
-                    if (playerRhythmActive) continue
-                    var sumSquares = 0.0
-                    for (i in 0 until readCount) {
-                        val sample = buffer[i].toDouble() / 32768.0
-                        sumSquares += sample * sample
-                    }
-                    val rms = sqrt(sumSquares / readCount)
-                    if (rhythmUseSpectrum) {
-                        val bands = Fft.bandLevels(buffer, readCount, fftPeak)
-                        runOnUiThread { if (micRunning) spectrumPreview?.update(bands) }
-                        if (micSendBusy.compareAndSet(false, true)) {
-                            ble.io {
-                                try {
-                                    if (ble.isConnected && micRunning) {
-                                        ble.sendCommand(Protocol.rhythmWaveCommand(rhythmScene, bands))
-                                    }
-                                } finally {
-                                    micSendBusy.set(false)
-                                }
-                            }
-                        }
-                        continue
-                    }
+        val capture = MicCapture(
+            onFrame = { rms, bands ->
+                // While a track plays, the player's own audio drives the rhythm.
+                if (!playerRhythmActive) {
                     val target = (1 + (rms * 22).toInt()).coerceIn(1, 7)
-                    level = if (target > level) target else maxOf(1, level - 1)
-                    val sendLevel = level
-                    if (sendLevel != lastShown) {
-                        lastShown = sendLevel
-                        runOnUiThread { if (micRunning) updateMicLevelBlocks(sendLevel) }
-                    }
-                    if (micSendBusy.compareAndSet(false, true)) {
-                        ble.io {
-                            try {
-                                if (ble.isConnected && micRunning) {
-                                    ble.sendCommand(Protocol.imageRhythmCommand(sendLevel, rhythmScene + 1))
-                                }
-                            } finally {
-                                micSendBusy.set(false)
-                            }
-                        }
-                    }
+                    micLevel = if (target > micLevel) target else maxOf(1, micLevel - 1) // falls slowly
+                    sendRhythm(bands, micLevel)
                 }
-            } catch (_: Exception) {
-                // recording stopped concurrently (toggle off / onDestroy) — loop just ends
-            }
-        }.start()
+            },
+            onFailed = {
+                runOnUiThread {
+                    stopMicRhythm(message = null)
+                    setStatus("Could not go on listening: another app took the microphone.")
+                }
+            },
+        )
+        if (!capture.start()) {
+            micToggleRow?.checked = false
+            setStatus("Could not open the microphone — another app may be using it.")
+            return
+        }
+        micCapture = capture
+        micLevel = 1
+        micToggleRow?.checked = true
+        updateKeepScreenOn()
+        setStatus(if (ble.isConnected) "Listening — make some noise!" else "Listening. Connect the panel to see it there.", KIND_SUCCESS)
     }
 
-    private fun stopMicRhythm(message: String? = "Phone mic rhythm stopped.") {
-        val wasRunning = micRunning
-        micRunning = false
-        val record = micRecord
-        micRecord = null
-        if (record != null) {
-            try {
-                record.stop()
-            } catch (_: Exception) {
-            }
-            try {
-                record.release()
-            } catch (_: Exception) {
-            }
-        }
+    private fun stopMicRhythm(message: String? = "Stopped listening.") {
+        val wasRunning = micCapture != null
+        micCapture?.stop()
+        micCapture = null
+        // Note: toggling the row programmatically does not fire its callback, so no loop.
         micToggleRow?.checked = false
         updateMicLevelBlocks(0)
-        // Note: toggling the row programmatically does not fire its callback, so no loop.
-        if (message != null && wasRunning) setStatus(message)
+        spectrumPreview?.clear()
+        updateKeepScreenOn()
+        if (message != null && wasRunning) setStatus(message, KIND_SUCCESS)
     }
 
-    /** Feeds one band frame (0..12 each) from any source into the preview and the panel. */
-    private fun sendRhythmBands(bands: IntArray) {
-        runOnUiThread {
-            if (rhythmUseSpectrum) spectrumPreview?.update(bands) else updateMicLevelBlocks(
-                (bands.max().coerceAtLeast(0) * 7 / 12).coerceAtLeast(1)
-            )
-        }
-        if (micSendBusy.compareAndSet(false, true)) {
-            ble.io {
-                try {
-                    if (!ble.isConnected) return@io
-                    if (rhythmUseSpectrum) {
-                        ble.sendCommand(Protocol.rhythmWaveCommand(rhythmScene, bands))
-                    } else {
-                        val level = (bands.max().coerceAtLeast(0) * 7 / 12).coerceAtLeast(1)
-                        ble.sendCommand(Protocol.imageRhythmCommand(level, rhythmScene + 1))
-                    }
-                } finally {
-                    micSendBusy.set(false)
-                }
+    /** The panel follows the sound, so the phone should not lock in the middle of a song. */
+    private fun updateKeepScreenOn() {
+        if (micCapture != null || player.isPlaying) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    /** Shows one frame (16 bands of 0..12, loudness 1..7) here and sends it, unless the last one is still on its way. */
+    private fun sendRhythm(bands: IntArray, level: Int) {
+        val spectrum = rhythmUseSpectrum
+        val scene = rhythmScene
+        runOnUiThread { if (spectrum) spectrumPreview?.update(bands) else updateMicLevelBlocks(level) }
+        val client = ble
+        if (!client.isConnected || uploadBusy.get() || !micSendBusy.compareAndSet(false, true)) return
+        val queued = client.io {
+            try {
+                if (client.isConnected) client.sendCommand(
+                    if (spectrum) Protocol.rhythmWaveCommand(scene, bands) else Protocol.imageRhythmCommand(level, scene + 1),
+                    waitForAck = false,
+                )
+            } finally {
+                micSendBusy.set(false)
             }
         }
+        if (!queued) micSendBusy.set(false)
     }
 
     /** Rhythm from the playing track itself; falls back to the phone mic when unavailable. */
-    private fun startPlayerRhythm(player: MediaPlayer) {
+    private fun startPlayerRhythm() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            // Same permission the mic needs — reuse its request flow and fall back to it.
+            // Android guards the player's sound with the same permission as the microphone.
             startMicRhythm()
             return
         }
-        playerVisualizer?.stop()
+        stopPlayerRhythm()
         val visualizer = PlayerVisualizer(player.audioSessionId) { bands ->
-            if (playerRhythmActive) sendRhythmBands(bands)
+            if (playerRhythmActive) sendRhythm(bands, (bands.max() * 7 / BandScaler.MAX_LEVEL).coerceAtLeast(1))
         }
         if (visualizer.start()) {
             playerVisualizer = visualizer
             playerRhythmActive = true
-            spectrumPreview?.clear()
         } else {
-            // Visualizer unavailable on this device — the mic hears the speakers instead.
-            startMicRhythm()
+            startMicRhythm() // hears the speaker instead
         }
     }
 
@@ -5089,6 +4966,10 @@ class MainActivity : Activity() {
         playerRhythmActive = false
         playerVisualizer?.stop()
         playerVisualizer = null
+        if (micCapture == null) {
+            spectrumPreview?.clear()
+            updateMicLevelBlocks(0)
+        }
     }
 
     // ------------------------------------------------------------------ adapters
@@ -5117,7 +4998,7 @@ class MainActivity : Activity() {
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val track = deviceTracks[position]
-            var holder: MusicHolder
+            val holder: MusicHolder
             val row: LinearLayout
             if (convertView is LinearLayout && convertView.tag is MusicHolder) {
                 row = convertView
@@ -5175,45 +5056,34 @@ class MainActivity : Activity() {
         override fun getItemId(position: Int): Long = cloudItems[position].fileId
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-        val item = cloudItems[position]
-        val tile = FrameLayout(this@MainActivity).apply {
-            background = PixelBevelDrawable(Color.rgb(22, 37, 62))
-            clipToOutline = true
-            layoutParams = AbsListView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 160)
-            )
-        }
-        val placeholder = PixelIconView(this@MainActivity).apply {
-            icon = "cloud"
-            tint = Color.argb(130, 255, 255, 255)
-            layoutParams = FrameLayout.LayoutParams(
-                PixelTheme.dp(this@MainActivity, 30), PixelTheme.dp(this@MainActivity, 30), Gravity.CENTER
-            )
-        }
-        tile.addView(placeholder)
-        val thumb = cloudThumbCache.get(item.fileId) ?: loadCloudThumbFromDisk(item.fileId)
-        if (thumb != null) {
-            placeholder.visibility = View.GONE
-            val image = ImageView(this@MainActivity).apply {
-                setImageBitmap(thumb)
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            val item = cloudItems[position]
+            val tile = convertView as? SquareFrame ?: SquareFrame(this@MainActivity).apply {
+                background = PixelBevelDrawable(Color.rgb(22, 37, 62))
+                clipToOutline = true
+                layoutParams = AbsListView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 )
+                addView(PixelIconView(this@MainActivity).apply {
+                    icon = "cloud"
+                    tint = Color.argb(130, 255, 255, 255)
+                    layoutParams = FrameLayout.LayoutParams(
+                        PixelTheme.dp(this@MainActivity, 30), PixelTheme.dp(this@MainActivity, 30), Gravity.CENTER
+                    )
+                })
+                addView(ImageView(this@MainActivity).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                })
             }
-            tile.addView(image)
+            // loaded in the background by loadCloudThumbnails, which reports back here
+            val thumb = cloudThumbCache.get(item.fileId)
+            tile.getChildAt(0).visibility = if (thumb == null) View.VISIBLE else View.GONE
+            (tile.getChildAt(1) as ImageView).setImageBitmap(thumb)
+            tile.contentDescription = "Animation ${item.fileId}, ${item.width}x${item.height}"
+            return tile
         }
-        // Square tile sized to the column width, with the 96px preview filling it edge-to-edge.
-        tile.post {
-            val size = tile.width
-            if (size > 0 && tile.layoutParams.height != size) {
-                tile.layoutParams = AbsListView.LayoutParams(size, size)
-            }
-        }
-        tile.contentDescription = "Animation ${item.fileId}, ${item.width}x${item.height}"
-        tile.setOnClickListener { showCloudItemViewer(position) }
-        return tile
-    }
     }
 
     /** Resolves a slot's thumbnail from cache; decodes big files off the UI thread on a miss. */
@@ -5221,7 +5091,7 @@ class MainActivity : Activity() {
         val entry = slotItems[position] ?: return null
         slotThumbCache[entry]?.let { return it }
         if (entry.startsWith("c:")) {
-            val id = entry.substring(2).toLong()
+            val id = entry.substring(2).toLongOrNull() ?: return null
             return cloudThumbCache.get(id) ?: loadCloudThumbFromDisk(id)
         }
         // Search the FULL library list — the filtered list misses items
@@ -5400,8 +5270,9 @@ class MainActivity : Activity() {
                 root.tag = holder
             }
 
-            holder.nameView.text = entry.file.name
-            holder.metaView.text = "${entry.kind.lowercase(Locale.ROOT)} · ${entry.file.length() / 1024} KB"
+            holder.nameView.text = displayName(entry.file.name)
+            root.contentDescription = "${displayName(entry.file.name)}, ${entry.kind.lowercase(Locale.ROOT)}"
+            holder.metaView.text = "${entry.kind.lowercase(Locale.ROOT)} · ${sizeText(entry.file.length())}"
             val path = entry.file.absolutePath
             holder.imageView.tag = path
             holder.fallbackIcon.icon = when (entry.kind) {
@@ -5416,7 +5287,7 @@ class MainActivity : Activity() {
             } else {
                 holder.imageView.setImageBitmap(null)
                 if (entry.kind != "AUDIO") {
-                    bg {
+                    idle {
                         val bmp = decodeThumbnailCached(entry.file)
                         if (bmp != null) {
                             runOnUiThread {
@@ -5433,7 +5304,15 @@ class MainActivity : Activity() {
     }
 
     companion object {
-        private const val CLOUD_THUMB_DIR = "cloud-thumbs-v2"
+        private const val MAX_PICTURE_SIDE = 1024
+        private const val MAX_GIF_BYTES = 20L * 1024 * 1024
+        private const val MAX_LIBRARY_FILE_BYTES = 100L * 1024 * 1024
+        private const val MAX_CLOUD_RAW_BYTES = 64L * 1024 * 1024
+        private const val MAX_CLOUD_THUMB_BYTES = 32L * 1024 * 1024
+        private const val PREFETCH_PAGES = 3
+        private val RECONNECT_DELAYS_MS = listOf(2000L, 5000L, 10000L, 20000L, 40000L)
+
+        private const val CLOUD_THUMB_DIR = "cloud-thumbs-v5"
         private const val CLOUD_THUMB_LEGACY_DIR = "cloud-thumbs"
 
         private const val REQUEST_IMAGE = 41
@@ -5447,7 +5326,6 @@ class MainActivity : Activity() {
         private const val KIND_INFO = 0
         private const val KIND_ERROR = 1
         private const val KIND_SUCCESS = 2
-        private const val KIND_PROGRESS = 3
 
         private const val SCREEN_PICTURE = "sub_picture"
         private const val SCREEN_GIF = "sub_gif"

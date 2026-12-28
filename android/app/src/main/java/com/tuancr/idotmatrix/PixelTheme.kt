@@ -48,6 +48,8 @@ object PixelTheme {
     var BTN_SECONDARY = Color.argb(242, 199, 220, 248)
     var TOOLTIP_FILL = Color.argb(248, 255, 255, 255)
     var TOOLTIP_BORDER = Color.argb(60, 80, 120, 180)
+    /** Empty part of sliders, switches and progress bars. */
+    var TRACK = Color.rgb(203, 217, 236)
 
     fun setDark(enabled: Boolean) {
         isDark = enabled
@@ -82,6 +84,7 @@ object PixelTheme {
             BTN_SECONDARY = Color.argb(242, 199, 220, 248)
             TOOLTIP_FILL = Color.argb(248, 255, 255, 255)
             TOOLTIP_BORDER = Color.argb(60, 80, 120, 180)
+            TRACK = Color.rgb(203, 217, 236)
         } else {
             // Neutral charcoal dark (no purple tint), same blue accent family.
             BG = Color.rgb(16, 17, 19)
@@ -114,6 +117,7 @@ object PixelTheme {
             BTN_SECONDARY = Color.argb(235, 52, 54, 58)
             TOOLTIP_FILL = Color.argb(250, 30, 31, 35)
             TOOLTIP_BORDER = Color.argb(80, 150, 160, 180)
+            TRACK = Color.rgb(66, 69, 76)
         }
     }
 

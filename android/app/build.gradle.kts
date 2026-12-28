@@ -21,8 +21,8 @@ android {
         applicationId = "com.tuancr.idotmatrix"
         minSdk = 26
         targetSdk = 35
-        versionCode = 27
-        versionName = "0.7.18"
+        versionCode = 28
+        versionName = "0.8.0"
     }
 
     signingConfigs {
@@ -38,7 +38,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -59,4 +60,6 @@ android {
 dependencies {
     // Deliberately framework-only for now (no AndroidX/Compose): smaller APK,
     // faster CI, and the BLE/protocol code ports 1:1 from the Python library.
+
+    testImplementation("junit:junit:4.13.2")
 }

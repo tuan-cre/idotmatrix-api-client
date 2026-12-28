@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Light sky-blue window so launch matches the app's glass theme. -->
     <style name="PixelAppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@drawable/bg_sky</item>
@@ -7,8 +7,16 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
         <item name="android:fontFamily">sans</item>
         <item name="android:windowActionModeOverlay">true</item>
+    </style>
+
+    <!-- The system time picker in the colors of the app, for its own light/dark switch. -->
+    <style name="PickerLight" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#2B66CC</item>
+    </style>
+    <style name="PickerDark" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#5C97F2</item>
     </style>
 </resources>

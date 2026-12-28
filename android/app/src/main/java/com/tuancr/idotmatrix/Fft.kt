@@ -1,72 +1,64 @@
 package com.tuancr.idotmatrix
 
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
 /**
- * Minimal radix-2 FFT for the rhythm spectrum: turns a chunk of microphone
- * samples into 16 log-spaced frequency-band amplitudes (0..12), like the
- * official app's `VisualizerUtil.getSendWave`.
+ * Turns the loudness of 16 frequency bands into bar heights (0..12), relative to a running
+ * peak so quiet music fills the bars as well. Below [minPeak] everything counts as silence,
+ * otherwise the noise of an idle microphone would dance at full height.
  */
-object Fft {
+class BandScaler(private val minPeak: Float) {
 
-    /** 512 samples @44.1 kHz gives ~86 Hz bins — plenty for 16 coarse bands. */
-    private const val SIZE = 512
+    private var peak = 0f
 
-    private val cosTable = FloatArray(SIZE / 2) { kotlin.math.cos(2.0 * Math.PI * it / SIZE).toFloat() }
-    private val sinTable = FloatArray(SIZE / 2) { kotlin.math.sin(2.0 * Math.PI * it / SIZE).toFloat() }
+    fun scale(bands: FloatArray): IntArray {
+        val loudest = bands.max()
+        // once per frame, not per band: the bars of one frame must share a scale
+        peak = maxOf(loudest, peak * 0.98f)
+        if (peak < minPeak) return IntArray(bands.size)
+        val floor = peak * 0.12f
+        return IntArray(bands.size) { i ->
+            ((bands[i] - floor) / (peak - floor) * MAX_LEVEL + 0.5f).toInt().coerceIn(0, MAX_LEVEL)
+        }
+    }
+
+    companion object {
+        const val MAX_LEVEL = 12
+    }
+}
+
+/**
+ * Minimal radix-2 FFT for the rhythm spectrum: turns microphone samples (or the FFT of the
+ * music player) into 16 log-spaced frequency bands between 80 Hz and 8 kHz, like the
+ * official app's `VisualizerUtil.getSendWave`. Not thread safe, use one per source.
+ */
+class Fft {
+
     private val re = FloatArray(SIZE)
     private val im = FloatArray(SIZE)
 
-    /** Log-spaced band edges in FFT-bin indices (bin 0 = DC, bin 1 ≈ 86 Hz, Nyquist ≈ 22 kHz). */
-    private val bandEdges: IntArray = run {
-        val minHz = 80f
-        val maxHz = 8000f
-        IntArray(17) { i ->
-            val hz = minHz * Math.pow((maxHz / minHz).toDouble(), i / 16.0).toFloat()
-            (hz / 44100f * SIZE).toInt().coerceIn(1, SIZE / 2)
-        }
-    }
-
-    /**
-     * Computes 16 band levels (0..12) from the newest [samples] (16-bit PCM, any length;
-     * only the last [SIZE] samples are used). [peak] is a running-peak holder with decay
-     * so quiet input still uses the bar range: pass the same array on every call.
-     */
-    fun bandLevels(samples: ShortArray, length: Int, peak: FloatArray): IntArray {
+    /** The 16 band magnitudes of the newest [SIZE] of the first [length] samples (16-bit PCM). */
+    fun bands(samples: ShortArray, length: Int, sampleRate: Int): FloatArray {
         val n = minOf(length, SIZE)
         val offset = length - n
-        // Hann window + copy into the real part
+        re.fill(0f)
+        im.fill(0f)
         for (i in 0 until n) {
-            val w = 0.5f * (1f - cosTable[(i * SIZE / (2 * n)) and (SIZE / 2 - 1)])
-            re[i] = samples[offset + i] / 32768f * w
-            if (i < n) im[i] = 0f
+            val window = 0.5f * (1f - cos(2.0 * PI * i / n).toFloat()) // Hann
+            re[i] = samples[offset + i] / 32768f * window
         }
-        java.util.Arrays.fill(re, n, SIZE, 0f)
-        java.util.Arrays.fill(im, 0, SIZE, 0f)
-        fft()
-        val out = IntArray(16)
-        for (b in 0 until 16) {
-            var sum = 0f
-            var count = 0
-            for (bin in bandEdges[b] until bandEdges[b + 1]) {
-                if (bin <= 0 || bin >= SIZE / 2) continue
-                val mag = Math.sqrt((re[bin] * re[bin] + im[bin] * im[bin]).toDouble()).toFloat()
-                sum += mag
-                count++
-            }
-            val avg = if (count > 0) sum / count else 0f
-            // running peak with slow decay keeps quiet music visible on the bars
-            if (avg > peak[0]) peak[0] = avg else peak[0] = peak[0] * 0.94f + avg * 0.06f
-            val floor = peak[0] * 0.12f
-            val normalized = if (peak[0] <= 0f) 0f else (avg - floor) / (peak[0] - floor)
-            out[b] = (normalized * 12f).toInt().coerceIn(0, 12)
-        }
-        return out
+        transform()
+        val magnitudes = FloatArray(SIZE / 2) { sqrt(re[it] * re[it] + im[it] * im[it]) }
+        return groupIntoBands(magnitudes, sampleRate)
     }
 
-    /** In-place radix-2 FFT on [re]/[im]. */
-    private fun fft() {
-        // bit reversal
+    private fun transform() {
         var j = 0
-        for (i in 1 until SIZE) {
+        for (i in 1 until SIZE) { // bit reversal
             var bit = SIZE shr 1
             while (j and bit != 0) {
                 j = j xor bit
@@ -83,22 +75,69 @@ object Fft {
             val half = len / 2
             val step = SIZE / len
             for (i in 0 until SIZE step len) {
-                var k = 0
                 for (b in 0 until half) {
-                    val c = cosTable[k]
-                    val s = sinTable[k]
-                    k += step
-                    val evenRe = re[i + b]
-                    val evenIm = im[i + b]
-                    val oddRe = re[i + b + half] * c - im[i + b + half] * s
-                    val oddIm = re[i + b + half] * s + im[i + b + half] * c
-                    re[i + b] = evenRe + oddRe
-                    im[i + b] = evenIm + oddIm
-                    re[i + b + half] = evenRe - oddRe
-                    im[i + b + half] = evenIm - oddIm
+                    val c = COS[b * step]
+                    val s = SIN[b * step]
+                    val oddRe = re[i + b + half] * c + im[i + b + half] * s
+                    val oddIm = im[i + b + half] * c - re[i + b + half] * s
+                    re[i + b + half] = re[i + b] - oddRe
+                    im[i + b + half] = im[i + b] - oddIm
+                    re[i + b] += oddRe
+                    im[i + b] += oddIm
                 }
             }
             len = len shl 1
+        }
+    }
+
+    companion object {
+        /** 2048 samples at 44.1 kHz: 46 ms, bins 21.5 Hz apart, enough to separate the low bands. */
+        const val SIZE = 2048
+        const val BAND_COUNT = 16
+
+        private const val MIN_HZ = 80.0
+        private const val MAX_HZ = 8000.0
+
+        private val COS = FloatArray(SIZE / 2) { cos(2.0 * PI * it / SIZE).toFloat() }
+        private val SIN = FloatArray(SIZE / 2) { sin(2.0 * PI * it / SIZE).toFloat() }
+
+        /**
+         * Averages [magnitudes] (bin 0 = DC, the last bin just below half of [sampleRate]) into
+         * the bands. Every band covers at least one bin: with few bins the low bands are
+         * narrower than a bin and would otherwise always stay empty.
+         */
+        fun groupIntoBands(magnitudes: FloatArray, sampleRate: Int): FloatArray {
+            val bins = magnitudes.size
+            val binHz = sampleRate / 2.0 / bins
+            fun edge(i: Int): Int {
+                val hz = MIN_HZ * (MAX_HZ / MIN_HZ).pow(i / BAND_COUNT.toDouble())
+                return (hz / binHz).toInt().coerceIn(1, bins - 1)
+            }
+            return FloatArray(BAND_COUNT) { band ->
+                val from = edge(band)
+                val to = edge(band + 1).coerceIn(from + 1, bins)
+                var sum = 0f
+                for (bin in from until to) sum += magnitudes[bin]
+                sum / (to - from)
+            }
+        }
+
+        /**
+         * The bands of an `android.media.audiofx.Visualizer` FFT capture: byte 0 is DC, byte 1
+         * Nyquist, then real/imaginary pairs. The visualizer reports its sampling rate in
+         * **milli**hertz ([samplingRateMilliHz]).
+         */
+        fun bandsOfVisualizer(fft: ByteArray, samplingRateMilliHz: Int): FloatArray? {
+            val bins = fft.size / 2
+            val sampleRate = samplingRateMilliHz / 1000
+            if (sampleRate <= 0 || bins < 2) return null
+            val magnitudes = FloatArray(bins)
+            for (k in 1 until bins) {
+                val real = fft[k * 2].toFloat()
+                val imaginary = fft[k * 2 + 1].toFloat()
+                magnitudes[k] = sqrt(real * real + imaginary * imaginary) / 128f
+            }
+            return groupIntoBands(magnitudes, sampleRate)
         }
     }
 }

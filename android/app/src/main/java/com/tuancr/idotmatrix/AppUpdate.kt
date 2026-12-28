@@ -207,10 +207,12 @@ object AppUpdate {
         return out.toByteArray()
     }
 
-    /** Compare dotted numeric version names; non-numeric suffixes are ignored. */
+    /** Compare dotted version names by number; a suffix like the `b` in `0.7.5b` is ignored. */
     fun versionGreater(remote: String, current: String): Boolean {
         fun parts(v: String): List<Int> =
-            v.trim().removePrefix("v").split(".", "-").mapNotNull { it.toIntOrNull() }
+            v.trim().removePrefix("v").split(".", "-").map { part ->
+                part.takeWhile { it.isDigit() }.toIntOrNull() ?: 0
+            }
         val a = parts(remote)
         val b = parts(current)
         for (i in 0 until maxOf(a.size, b.size)) {

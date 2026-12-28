@@ -69,6 +69,12 @@ jobs:
             echo "No signing secrets — release APK stays unsigned, debug APK will be published instead."
           fi
 
+      - name: Run unit tests and lint
+        working-directory: android
+        run: |
+          chmod +x ./gradlew
+          ./gradlew testDebugUnitTest lintDebug --stacktrace --no-daemon
+
       - name: Build debug and release APKs
         working-directory: android
         env:

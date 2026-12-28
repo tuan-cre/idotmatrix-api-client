@@ -21,6 +21,8 @@
         android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"
         android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"
+        android:maxSdkVersion="30" />
     <!-- live phone-microphone rhythm mode (Rhythm tab) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
@@ -37,16 +39,25 @@
     <uses-feature
         android:name="android.hardware.bluetooth_le"
         android:required="false" />
+    <!-- RECORD_AUDIO would otherwise hide the app from devices without a microphone -->
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
 
     <application
         android:label="iDotMatrix Studio"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:theme="@style/PixelAppTheme"
-        android:allowBackup="true">
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules">
 
+        <!-- configChanges: recreating the activity would drop the Bluetooth connection. The
+             layout adapts to a new size by itself. -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|uiMode|keyboard|keyboardHidden|navigation|locale|layoutDirection"
             android:exported="true"
             android:launchMode="singleTop"
             android:screenOrientation="portrait">
