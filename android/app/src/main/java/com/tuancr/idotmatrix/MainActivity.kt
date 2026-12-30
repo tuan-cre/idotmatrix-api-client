@@ -34,6 +34,7 @@ import android.content.ContentUris
 import android.text.TextUtils
 import android.util.LruCache
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -262,6 +263,24 @@ class MainActivity : Activity() {
         override fun sizeOf(key: Long, value: ByteArray): Int = (value.size / 1024).coerceAtLeast(1)
     }
     private val cloudPreviewExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "cloud-preview") }
+
+    // ---- games (Snake live pixel-diff rendering) ----
+    private var snakeGame: SnakeGame? = null
+    private var snakePrevFrame: IntArray? = null
+    private var snakeClearPending = true
+    private var snakeEverSent = false
+    private var snakeRunning = false
+    private var snakeGeneration = 0
+    private val snakeSendBusy = AtomicBoolean(false)
+    private var snakePreview: PanelPreviewView? = null
+    private var snakeStatusView: TextView? = null
+    private var snakePlayButton: PixelButton? = null
+    private var snakeLastMs = 0L
+    private var snakeLastCommands = 0
+    private var snakeFramesSent = 0
+    private val snakeTickRunnable = object : Runnable {
+        override fun run() = snakeTick()
+    }
 
     // ---- rhythm / player / mic ----
     private var playerTitleView: TextView? = null
@@ -1026,9 +1045,12 @@ class MainActivity : Activity() {
     }
 
     private fun onScreenShown(id: String) {
+        // Leaving the Snake screen stops its loop (and puts the clock back on the panel).
+        if (id != SCREEN_SNAKE) stopSnakeOnLeave()
         when (id) {
             SCREEN_MODEL -> onModelSubtabShown()
             SCREEN_RHYTHM -> ensureMusicAccess()
+            SCREEN_SNAKE -> updateSnakeUi()
             SCREEN_GRAFFITI -> ensureDrawingSize()
             SCREEN_ALARMS -> alarmSourceLabel?.text = alarmSourceText()
             SCREEN_MAINTENANCE -> {
@@ -1047,6 +1069,8 @@ class MainActivity : Activity() {
         SCREEN_HOME -> "iDotMatrix Studio"
         SCREEN_MODEL -> if (modelSubtab == MODEL_SUBTAB_CLOUD) "Cloud Gallery" else "My Material"
         SCREEN_RHYTHM -> "Rhythm"
+        SCREEN_GAMES -> "Games"
+        SCREEN_SNAKE -> "Snake"
         SCREEN_SETTINGS -> "Settings"
         SCREEN_PICTURE -> "Picture"
         SCREEN_GIF -> "Animation"
@@ -1520,7 +1544,7 @@ class MainActivity : Activity() {
                 else -> "OFFLINE"
             }
             pillTextView?.setTextColor(dotColor)
-            listOfNotNull(homePreview, picPreview, gifPreview).forEach { it.setConnected(connected) }
+            listOfNotNull(homePreview, picPreview, gifPreview, snakePreview).forEach { it.setConnected(connected) }
             val scanLabel = if (scanning) "Stop scan" else "Scan for displays"
             homeScanButton?.text = scanLabel
             // Scanning while connected is pointless and made the button/state contradictory.
@@ -1906,6 +1930,8 @@ class MainActivity : Activity() {
         SCREEN_HOME -> buildHome()
         SCREEN_MODEL -> buildModel()
         SCREEN_RHYTHM -> buildRhythm()
+        SCREEN_GAMES -> buildGames()
+        SCREEN_SNAKE -> buildSnake()
         SCREEN_SETTINGS -> buildSettings()
         SCREEN_PICTURE -> buildPictureEditor()
         SCREEN_GIF -> buildGifEditor()
@@ -2570,6 +2596,296 @@ class MainActivity : Activity() {
         ).apply { leftMargin = PixelTheme.dp(this@MainActivity, 6) })
         listBox.addView(pill)
         return root
+    }
+
+    // ---- Games (live pixel-diff rendering, see android/GAME-RENDERING.md) ----
+
+    private fun buildGames(): View {
+        val (scroll, page) = scrollPage()
+        page.addView(sectionHeader(this, "Playable"))
+        val snakeCard = pixelCard(this).apply {
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Snake"
+            setOnClickListener { openScreen(SCREEN_SNAKE) }
+        }
+        page.addView(snakeCard)
+        val row = horizontalRow(this, 0).apply { gravity = Gravity.CENTER_VERTICAL }
+        snakeCard.addView(row)
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        row.addView(texts)
+        texts.addView(pixelText(this, "Snake", 16f, PixelTheme.TEXT, bold = true))
+        texts.addView(pixelBody(this, "Live pixel-diff over BLE · about 10 fps on the panel", 12f))
+        row.addView(PixelIconView(this).apply {
+            icon = "chevron_right"
+            tint = PixelTheme.TEXT_MUTED
+            layoutParams = LinearLayout.LayoutParams(
+                PixelTheme.dp(this@MainActivity, 22), PixelTheme.dp(this@MainActivity, 22)
+            )
+        })
+
+        page.addView(sectionHeader(this, "In the lab"))
+        val soonCard = pixelCard(this)
+        page.addView(soonCard)
+        soonCard.addView(pixelText(this, "Pong · Tetris", 15f, PixelTheme.TEXT, bold = true))
+        soonCard.addView(pixelBody(this, "Next up on the same live renderer (Pong measured ~11 fps; Tetris renders on change).", 12f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
+        })
+        page.addView(pixelBody(this, "Games run on the phone and stream pixel diffs to the panel — the panel itself has no input.", 12f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 12) }
+        })
+        return scroll
+    }
+
+    private fun buildSnake(): View {
+        val (scroll, page) = scrollPage()
+        page.addView(sectionHeader(this, "Snake"))
+        val preview = PanelPreviewView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 300)
+            )
+            setConnected(ble.isConnected)
+            var downX = 0f
+            var downY = 0f
+            setOnTouchListener { _, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = event.x
+                        downY = event.y
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        val dx = event.x - downX
+                        val dy = event.y - downY
+                        if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 24) {
+                            snakeQueue(if (dx > 0) SnakeGame.Direction.RIGHT else SnakeGame.Direction.LEFT)
+                        } else if (Math.abs(dy) > 24) {
+                            snakeQueue(if (dy > 0) SnakeGame.Direction.DOWN else SnakeGame.Direction.UP)
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        snakePreview = preview
+        page.addView(preview)
+
+        val status = pixelText(this, "Score 0", 14f, PixelTheme.TEXT, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 10) }
+        }
+        snakeStatusView = status
+        page.addView(status)
+
+        val buttonRow = horizontalRow(this, 8)
+        page.addView(buttonRow)
+        val play = pixelButton(this, "Start", fill = PixelTheme.GREEN_DARK) { toggleSnake() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        snakePlayButton = play
+        buttonRow.addView(play)
+        stackedButton(buttonRow, this, "Restart", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { restartSnake() }
+
+        val upRow = horizontalRow(this, 10)
+        page.addView(upRow)
+        upRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        stackedButton(upRow, this, "Up", weight = 1f) { snakeQueue(SnakeGame.Direction.UP) }
+        upRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        val padRow = horizontalRow(this, 6)
+        page.addView(padRow)
+        stackedButton(padRow, this, "Left", weight = 1f) { snakeQueue(SnakeGame.Direction.LEFT) }
+        stackedButton(padRow, this, "Down", weight = 1f) { snakeQueue(SnakeGame.Direction.DOWN) }
+        stackedButton(padRow, this, "Right", weight = 1f) { snakeQueue(SnakeGame.Direction.RIGHT) }
+
+        page.addView(pixelBody(this, "Swipe the preview or use the pad. Leaving this screen stops the game and puts the clock back on the panel.", 12f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 12) }
+        })
+        newSnakeGame()
+        return scroll
+    }
+
+    private fun frameBitmap(frame: IntArray, width: Int, height: Int): Bitmap =
+        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+            setPixels(frame, 0, width, 0, 0, width, height)
+        }
+
+    private fun newSnakeGame() {
+        stopSnakeLoop()
+        val size = currentScreenSize()
+        snakeGame = SnakeGame(size.width, size.height)
+        snakeGeneration++
+        snakePrevFrame = null
+        snakeClearPending = true
+        snakeEverSent = false
+        snakeSendBusy.set(false)
+        snakeLastMs = 0
+        snakeLastCommands = 0
+        snakeFramesSent = 0
+        val game = snakeGame!!
+        snakePreview?.setBitmap(frameBitmap(game.frame(), game.width, game.height))
+        updateSnakeUi()
+    }
+
+    private fun snakeQueue(direction: SnakeGame.Direction) {
+        snakeGame?.queueDirection(direction)
+    }
+
+    private fun toggleSnake() {
+        val game = snakeGame ?: return
+        if (snakeRunning) {
+            stopSnakeLoop()
+            updateSnakeUi()
+            return
+        }
+        if (!game.alive || game.won) newSnakeGame()
+        startSnakeLoop()
+    }
+
+    private fun restartSnake() {
+        newSnakeGame()
+        startSnakeLoop()
+    }
+
+    private fun startSnakeLoop() {
+        snakeRunning = true
+        mainHandler.removeCallbacks(snakeTickRunnable)
+        mainHandler.postDelayed(snakeTickRunnable, 0)
+        updateSnakeUi()
+    }
+
+    private fun stopSnakeLoop() {
+        snakeRunning = false
+        mainHandler.removeCallbacks(snakeTickRunnable)
+    }
+
+    /** Leaving the Snake screen: stop ticking and put the clock back on the panel (a frozen game frame is a dead end). */
+    private fun stopSnakeOnLeave() {
+        if (snakeGame == null) return
+        stopSnakeLoop()
+        snakeGeneration++
+        if (snakeEverSent && ble.isConnected) {
+            val client = ble
+            client.io {
+                client.sendCommand(Protocol.setTimeCommand(), waitForAck = false)
+                val c = correctedChosenColor()
+                client.sendCommand(
+                    Protocol.clockCommand(
+                        clockStylePos, clockDateToggle?.checked ?: true, clock24Toggle?.checked ?: true,
+                        c[0], c[1], c[2],
+                    ),
+                )
+            }
+        }
+        snakeEverSent = false
+        snakePrevFrame = null
+        snakeClearPending = true
+        snakeSendBusy.set(false)
+    }
+
+    private fun snakeTick() {
+        if (!snakeRunning) return
+        val game = snakeGame ?: return
+        val generation = snakeGeneration
+        game.step()
+        val frame = game.frame()
+        snakePreview?.setBitmap(frameBitmap(frame, game.width, game.height))
+        sendSnakeFrame(frame, generation)
+        if (!game.alive || game.won) {
+            snakeRunning = false
+            if (game.won) {
+                setStatus("Snake complete — board filled. Score ${game.score}.", KIND_SUCCESS)
+            } else {
+                setStatus("Game over — score ${game.score}.", KIND_ERROR)
+            }
+            updateSnakeUi()
+            return
+        }
+        updateSnakeUi()
+        mainHandler.postDelayed(snakeTickRunnable, game.tickMs())
+    }
+
+    /**
+     * Sends one frame as a colour-grouped pixel diff on the BLE thread (serialised there).
+     * At most one frame is in flight: while a send runs, later frames are dropped and the
+     * next diff is taken against the last fully acked frame, so the panel catches up to the
+     * latest state instead of playing back a stale queue.
+     */
+    private fun sendSnakeFrame(frame: IntArray, generation: Int) {
+        val game = snakeGame ?: return
+        if (!ble.isConnected) return
+        if (!snakeSendBusy.compareAndSet(false, true)) return
+        val client = ble
+        val clear = snakeClearPending && snakePrevFrame == null
+        val baseline = snakePrevFrame ?: if (clear) IntArray(frame.size) { SnakeGame.BLACK } else null
+        val diff = GameDiff.diff(baseline, frame, game.width, game.height)
+        val perCommand = Protocol.graffitiPixelsPerCommand(client.blePacketSize)
+        val commands = (if (clear) 1 else 0) + diff.values.sumOf { (it.size + perCommand - 1) / perCommand }
+        val queued = client.io {
+            if (snakeGeneration != generation) return@io
+            val started = System.nanoTime()
+            var ok = true
+            try {
+                if (clear) ok = client.sendCommand(Protocol.fullscreenColorCommand(0, 0, 0))
+                if (ok) ok = sendPixels(client, diff, cancellable = false) { }
+            } catch (_: Exception) {
+                ok = false
+            }
+            val ms = (System.nanoTime() - started) / 1_000_000
+            runOnUiThread {
+                if (snakeGeneration != generation) return@runOnUiThread
+                snakeSendBusy.set(false)
+                snakeLastMs = ms
+                snakeLastCommands = commands
+                if (ok) {
+                    snakePrevFrame = frame
+                    snakeClearPending = false
+                    snakeEverSent = true
+                    snakeFramesSent++
+                } else {
+                    // Partial frame on the panel: force a full resync next frame.
+                    snakePrevFrame = null
+                    snakeClearPending = false
+                    setStatus("A game frame could not be sent — resyncing.")
+                }
+                updateSnakeUi()
+            }
+        }
+        if (!queued) {
+            snakeSendBusy.set(false)
+            snakePrevFrame = null
+            snakeClearPending = false
+        }
+    }
+
+    private fun updateSnakeUi() {
+        val game = snakeGame
+        snakePlayButton?.text = when {
+            game == null -> "Start"
+            snakeRunning -> "Pause"
+            !game.alive || game.won -> "Play again"
+            snakeFramesSent > 0 -> "Resume"
+            else -> "Start"
+        }
+        val fps = if (snakeLastMs > 0) 1000.0 / snakeLastMs else 0.0
+        snakeStatusView?.text = when {
+            game == null -> ""
+            !game.alive -> "Game over · Score ${game.score} · ${snakeFramesSent} frames sent"
+            game.won -> "Board filled · Score ${game.score}"
+            else -> "Score ${game.score} · ${String.format(Locale.US, "%.1f", fps)} fps · " +
+                "${snakeLastCommands} cmd · ${snakeLastMs} ms" + if (snakeRunning) "" else " · paused"
+        }
     }
 
     // ---- Rhythm ----
@@ -5543,6 +5859,7 @@ class MainActivity : Activity() {
         private const val TAB_HOME = "home"
         private const val TAB_MODEL = "model"
         private const val TAB_RHYTHM = "rhythm"
+        private const val TAB_GAMES = "games"
         private const val TAB_SETTINGS = "settings"
 
         private const val MODEL_SUBTAB_LOCAL = "local"
@@ -5551,6 +5868,8 @@ class MainActivity : Activity() {
         private const val SCREEN_HOME = "tab_home"
         private const val SCREEN_MODEL = "tab_model"
         private const val SCREEN_RHYTHM = "tab_rhythm"
+        private const val SCREEN_GAMES = "tab_games"
+        private const val SCREEN_SNAKE = "sub_snake"
         private const val SCREEN_SETTINGS = "tab_settings"
 
         /** Tabs by stable id (label, icon name); the id is also the saved-tab key, so inserting a tab never shifts saved positions. */
@@ -5558,11 +5877,12 @@ class MainActivity : Activity() {
             Triple(TAB_HOME, "Home", "home"),
             Triple(TAB_MODEL, "Model", "chest"),
             Triple(TAB_RHYTHM, "Rhythm", "music"),
+            Triple(TAB_GAMES, "Games", "play"),
             Triple(TAB_SETTINGS, "Settings", "gear"),
         )
 
         /** Short labels that fit the narrow hotbar slots at 10sp (full names stay in the header). */
-        private val HOTBAR_LABELS = listOf("Home", "Model", "Rhythm", "Settings")
+        private val HOTBAR_LABELS = listOf("Home", "Model", "Rhythm", "Games", "Settings")
 
         private val PANEL_SIZE_OPTIONS = listOf(
             "Auto (from device)", "32x32", "64x64", "16x16", "24x48 (48 wide x 24 high)"
