@@ -335,6 +335,7 @@ class MainActivity : Activity() {
     private val gifFitChips = mutableListOf<PixelChip>()
     private var gifFitPos = 0
     private var gifPixelToggle: PixelToggleRow? = null
+    private var gifKeepFpsToggle: PixelToggleRow? = null
     private var gifDestSelector: PixelSelectorField? = null
     private var gifDestPos = 0
 
@@ -3643,6 +3644,8 @@ class MainActivity : Activity() {
         fitChipsRow(card, gifFitChips, isGif = true)
         gifPixelToggle = PixelToggleRow(this, "Pixel art scaling", gifPixelToggle?.checked ?: true) { refreshGifPreview() }
         card.addView(gifPixelToggle)
+        gifKeepFpsToggle = PixelToggleRow(this, "Keep original frame rate (larger upload)", gifKeepFpsToggle?.checked ?: false) { refreshGifPreview() }
+        card.addView(gifKeepFpsToggle)
         gifDestSelector = PixelSelectorField(this, "Destination", DEST_OPTIONS[gifDestPos]) {
             showChoiceDialog("Destination", DEST_OPTIONS, gifDestPos) { picked ->
                 gifDestPos = picked
@@ -3650,7 +3653,7 @@ class MainActivity : Activity() {
             }
         }
         card.addView(gifDestSelector)
-        card.addView(pixelLabel(this, "The preview plays exactly what is sent. Long GIFs are shortened to 96 frames, at the same speed."))
+        card.addView(pixelLabel(this, "The preview plays exactly what is sent. Long GIFs are shortened to 96 frames at the same speed, unless original frame rate is on."))
         return root
     }
 
@@ -4406,9 +4409,12 @@ class MainActivity : Activity() {
     private fun convertGifCached(
         src: ByteArray, width: Int, height: Int,
         mode: ImageConverter.ResizeMode, nearest: Boolean, correction: ColorCorrection,
-    ): ByteArray = gifCache.getOrPut(
-        MediaCache.keyOf("gif", width, height, mode, nearest, correction, content = src) + ".gif"
-    ) { GifConverter.convert(src, width, height, mode, nearest, correction).data }
+    ): ByteArray {
+        val keepOriginalFps = gifKeepFpsToggle?.checked ?: false
+        return gifCache.getOrPut(
+            MediaCache.keyOf("gif", width, height, mode, nearest, correction, keepOriginalFps, content = src) + ".gif"
+        ) { GifConverter.convert(src, width, height, mode, nearest, correction, keepOriginalFps).data }
+    }
 
     /** The same for pictures. The key is the file and its settings, so a hit does not even decode it. */
     private fun convertPictureCached(

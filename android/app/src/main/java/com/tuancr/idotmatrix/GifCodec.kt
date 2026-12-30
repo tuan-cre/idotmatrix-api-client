@@ -11,8 +11,8 @@ import java.io.ByteArrayOutputStream
  *   scaled to the panel, flattened onto black, and color-balanced per frame;
  * - the result is written as a GIF89a whose frames all use one global color table
  *   (the device garbles/drops frames whose color tables have different sizes),
- *   disposal 1, looping forever, full frames (no sub-rectangle optimization — at
- *   32x32 the extra bytes are cheap, and full frames are always inside the screen);
+ *   disposal 1, looping forever; the first frame is full, later frames are delta
+ *   sub-rectangles with a transparent index (the cloud gallery layout);
  * - delays follow the Python rules: no/<=10 ms delay becomes 100 ms, minimum 20 ms,
  *   stored in centiseconds.
  *
@@ -370,11 +370,133 @@ object GifEncoder {
         return encodePixels(framePixels, width, height, durationsMs)
     }
 
+    /** One frame compressed once: its rectangle (full frame for the first) and LZW bytes. */
+    class CompressedFrame(
+        val left: Int, val top: Int, val width: Int, val height: Int,
+        val transparent: Boolean, val lzw: ByteArray,
+    )
+
+    /**
+     * A GIF prepared for assembly: one shared palette and palette indices computed once
+     * for every frame, so thinning trials only re-assemble subsets (delta compression is
+     * cached per selected-predecessor pair) instead of re-encoding from pixels. Frames
+     * after the first selected one are delta rectangles — changed pixels only, transparent
+     * elsewhere, disposal 1 — the layout the cloud gallery files use and the panel plays.
+     */
+    class Prepared(
+        val width: Int,
+        val height: Int,
+        val palette: List<Int>,
+        /** Palette slot reserved for transparency, or -1 for single-frame encodings. */
+        val transparentIndex: Int,
+        val tableSize: Int,
+        val minCodeSize: Int,
+        val indexedFrames: List<ByteArray>,
+    ) {
+        private val deltaCache = mutableMapOf<Pair<Int, Int>, CompressedFrame>()
+
+        /** Delta-compresses [frameIndex] against the previously selected frame [prevIndex] (full frame when null), cached per pair. */
+        private fun deltaFrame(frameIndex: Int, prevIndex: Int?): CompressedFrame {
+            val key = frameIndex to (prevIndex ?: -1)
+            deltaCache[key]?.let { return it }
+            val indices = indexedFrames[frameIndex]
+            val compressed = if (prevIndex == null) {
+                CompressedFrame(0, 0, width, height, false, lzwEncode(indices, minCodeSize))
+            } else {
+                val prev = indexedFrames[prevIndex]
+                var minX = width; var minY = height; var maxX = -1; var maxY = -1
+                for (y in 0 until height) {
+                    for (x in 0 until width) {
+                        if (indices[y * width + x] != prev[y * width + x]) {
+                            if (x < minX) minX = x
+                            if (x > maxX) maxX = x
+                            if (y < minY) minY = y
+                            if (y > maxY) maxY = y
+                        }
+                    }
+                }
+                if (maxX < 0) {
+                    // Unchanged frame: a 1x1 transparent pixel, so its delay still elapses.
+                    CompressedFrame(0, 0, 1, 1, true, lzwEncode(byteArrayOf(transparentIndex.toByte()), minCodeSize))
+                } else {
+                    val w = maxX - minX + 1
+                    val h = maxY - minY + 1
+                    val rectIndices = ByteArray(w * h)
+                    for (y in minY..maxY) {
+                        for (x in minX..maxX) {
+                            val i = y * width + x
+                            rectIndices[(y - minY) * w + (x - minX)] =
+                                if (indices[i] == prev[i]) transparentIndex.toByte() else indices[i]
+                        }
+                    }
+                    CompressedFrame(minX, minY, w, h, true, lzwEncode(rectIndices, minCodeSize))
+                }
+            }
+            deltaCache[key] = compressed
+            return compressed
+        }
+
+        fun assemble(
+            indices: List<Int>,
+            durationsMs: List<Int>,
+            preserveDelays: Boolean = false,
+        ): ByteArray {
+            require(indices.size == durationsMs.size) { "one duration per frame is required" }
+            val out = ByteArrayOutputStream()
+            out.write("GIF89a".toByteArray(Charsets.US_ASCII))
+            writeU16le(out, width)
+            writeU16le(out, height)
+            val tableBits = Integer.numberOfTrailingZeros(tableSize) // 1..8
+            out.write(0x80 or 0x70 or (tableBits - 1)) // global table present, 8-bit color resolution
+            out.write(0) // background color index
+            out.write(0) // pixel aspect ratio
+            for (i in 0 until tableSize) {
+                val rgb = if (i < palette.size) palette[i] else 0
+                out.write((rgb shr 16) and 0xFF); out.write((rgb shr 8) and 0xFF); out.write(rgb and 0xFF)
+            }
+            // NETSCAPE2.0 looping extension, loop count 0 = forever
+            out.write(byteArrayOf(0x21, 0xFF.toByte(), 0x0B))
+            out.write("NETSCAPE2.0".toByteArray(Charsets.US_ASCII))
+            out.write(byteArrayOf(0x03, 0x01, 0x00, 0x00, 0x00))
+            var prevSelected: Int? = null
+            indices.forEachIndexed { outIndex, frameIndex ->
+                val frame = deltaFrame(frameIndex, prevSelected)
+                prevSelected = frameIndex
+                val delayCs = if (preserveDelays) {
+                    (durationsMs[outIndex] / 10).coerceIn(0, 0xFFFF)
+                } else {
+                    normalizeDelayCs(durationsMs[outIndex])
+                }
+                // graphic control extension: block size 4, disposal 1 (leave in place), transparency on delta frames
+                out.write(byteArrayOf(
+                    0x21, 0xF9.toByte(), 0x04,
+                    ((if (frame.transparent) 0x01 else 0x00) or 0x04).toByte(),
+                ))
+                writeU16le(out, delayCs)
+                out.write(byteArrayOf(transparentIndex.coerceAtLeast(0).toByte(), 0x00))
+                out.write(0x2C)
+                writeU16le(out, frame.left); writeU16le(out, frame.top)
+                writeU16le(out, frame.width); writeU16le(out, frame.height)
+                out.write(0)
+                out.write(minCodeSize)
+                writeSubBlocks(out, frame.lzw)
+            }
+            out.write(0x3B)
+            return out.toByteArray()
+        }
+    }
+
     /** The encoder itself, free of Android classes: [framePixels] are RGB pixels, row by row. */
-    fun encodePixels(framePixels: List<IntArray>, width: Int, height: Int, durationsMs: List<Int>): ByteArray {
-        val palette = buildPalette(framePixels, 256)
+    fun prepare(framePixels: List<IntArray>, width: Int, height: Int): Prepared {
+        require(framePixels.isNotEmpty()) { "no frames to encode" }
+        require(framePixels.all { it.size == width * height }) { "all frames must be $width x $height" }
+        val multi = framePixels.size > 1
+        // Reserve one palette slot for transparency when delta frames are possible.
+        val palette = buildPalette(framePixels, if (multi) 255 else 256)
+        val transparentIndex = if (multi) palette.size else -1
         var tableSize = 2
-        while (tableSize < palette.size) tableSize *= 2
+        val needed = palette.size + if (multi) 1 else 0
+        while (tableSize < needed) tableSize *= 2
         val tableBits = Integer.numberOfTrailingZeros(tableSize) // 1..8
         val minCodeSize = maxOf(2, tableBits)
 
@@ -394,41 +516,23 @@ object GifEncoder {
             best
         }
 
-        val out = ByteArrayOutputStream()
-        out.write("GIF89a".toByteArray(Charsets.US_ASCII))
-        writeU16le(out, width)
-        writeU16le(out, height)
-        out.write(0x80 or 0x70 or (tableBits - 1)) // global table present, 8-bit color resolution
-        out.write(0) // background color index
-        out.write(0) // pixel aspect ratio
-        for (i in 0 until tableSize) {
-            val rgb = if (i < palette.size) palette[i] else 0
-            out.write((rgb shr 16) and 0xFF); out.write((rgb shr 8) and 0xFF); out.write(rgb and 0xFF)
-        }
-        // NETSCAPE2.0 looping extension, loop count 0 = forever
-        out.write(byteArrayOf(0x21, 0xFF.toByte(), 0x0B))
-        out.write("NETSCAPE2.0".toByteArray(Charsets.US_ASCII))
-        out.write(byteArrayOf(0x03, 0x01, 0x00, 0x00, 0x00))
-        framePixels.forEachIndexed { frameIndex, pixels ->
+        // Palette indices once per frame; delta compression happens lazily in assemble(),
+        // against whichever frame ends up selected before it.
+        val indexedFrames = mutableListOf<ByteArray>()
+        for (pixels in framePixels) {
             val indices = ByteArray(pixels.size) { i ->
                 val p = pixels[i]
                 val rgb = ((p shr 16) and 0xFF shl 16) or ((p shr 8) and 0xFF shl 8) or (p and 0xFF)
                 indexOf(rgb).toByte()
             }
-            val delayCs = normalizeDelayCs(durationsMs[frameIndex])
-            // graphic control extension: disposal 1 (leave in place)
-            out.write(byteArrayOf(0x21, 0xF9.toByte(), 0x04, 0x04))
-            writeU16le(out, delayCs)
-            out.write(byteArrayOf(0x00, 0x00))
-            // image descriptor: full frame at 0,0, no local table
-            out.write(0x2C)
-            writeU16le(out, 0); writeU16le(out, 0); writeU16le(out, width); writeU16le(out, height)
-            out.write(0)
-            out.write(minCodeSize)
-            writeSubBlocks(out, lzwEncode(indices, minCodeSize))
+            indexedFrames.add(indices)
         }
-        out.write(0x3B)
-        return out.toByteArray()
+        return Prepared(width, height, palette, transparentIndex, tableSize, minCodeSize, indexedFrames)
+    }
+
+    fun encodePixels(framePixels: List<IntArray>, width: Int, height: Int, durationsMs: List<Int>): ByteArray {
+        require(durationsMs.size == framePixels.size) { "one duration per frame is required" }
+        return prepare(framePixels, width, height).assemble(framePixels.indices.toList(), durationsMs)
     }
 
     /** Python rules from `GifModule._frame_durations`: <=10 ms becomes 100 ms, minimum 20 ms. */
@@ -593,6 +697,11 @@ object GifConverter {
     private const val MAX_FRAMES = 96
     private const val MAX_BYTES = 200 * 1024
 
+    /**
+     * @param keepOriginalFps keeps every frame and its stored delay as-is (no 96-frame cap,
+     * no 200 KB thinning, no delay normalisation) — larger uploads, original motion.
+     * The panel plays the encoded delays itself; see `android/GAME-RENDERING.md`.
+     */
     fun convert(
         gifData: ByteArray,
         targetWidth: Int,
@@ -600,44 +709,53 @@ object GifConverter {
         mode: ImageConverter.ResizeMode,
         nearest: Boolean,
         correction: ColorCorrection,
+        keepOriginalFps: Boolean = false,
     ): Result {
-        val frames = mutableListOf<Bitmap>()
+        // Panel-size pixel arrays only — no retained Bitmap list.
+        val frames = mutableListOf<IntArray>()
         val durations = mutableListOf<Int>()
-        try {
-            GifDecoder.decode(gifData) { frame, delayMs ->
-                frames.add(
-                    ImageConverter.correctedBitmap(frame, targetWidth, targetHeight, mode, nearest, correction)
-                )
-                // before thinning: it adds delays up, and "0" means 100 ms per frame
-                durations.add(GifEncoder.normalizeDelayMs(delayMs))
+        GifDecoder.decode(gifData) { frame, delayMs ->
+            val scaled = ImageConverter.correctedBitmap(frame, targetWidth, targetHeight, mode, nearest, correction)
+            val pixels = IntArray(targetWidth * targetHeight)
+            scaled.getPixels(pixels, 0, targetWidth, 0, 0, targetWidth, targetHeight)
+            if (scaled !== frame) scaled.recycle()
+            frames.add(pixels)
+            // Normal mode normalises before thinning: it adds delays up, and "0" means 100 ms per frame.
+            durations.add(if (keepOriginalFps) delayMs else GifEncoder.normalizeDelayMs(delayMs))
+        }
+        require(frames.isNotEmpty()) { "GIF has no frames" }
+
+        // Palette + delta compression happen once; size trials only re-assemble subsets.
+        val prepared = GifEncoder.prepare(frames, targetWidth, targetHeight)
+        if (keepOriginalFps) {
+            return Result(
+                prepared.assemble(frames.indices.toList(), durations, preserveDelays = true),
+                frames.size,
+            )
+        }
+        // Uniformly thin frames over the whole loop, folding dropped delays into the kept frames.
+        var keep = minOf(frames.size, MAX_FRAMES)
+        while (true) {
+            val (indices, delays) = thinIndices(frames.size, durations, keep)
+            val encoded = prepared.assemble(indices, delays)
+            if (encoded.size <= MAX_BYTES || keep <= 24) {
+                return Result(encoded, indices.size)
             }
-            require(frames.isNotEmpty()) { "GIF has no frames" }
-            // Uniformly thin frames over the whole loop, folding dropped delays into the kept frames.
-            var keep = minOf(frames.size, MAX_FRAMES)
-            while (true) {
-                val (thinFrames, thinDelays) = thin(frames, durations, keep)
-                val encoded = GifEncoder.encode(thinFrames, thinDelays)
-                if (encoded.size <= MAX_BYTES || keep <= 24) {
-                    return Result(encoded, thinFrames.size)
-                }
-                keep = (keep * 0.7).toInt().coerceAtLeast(24)
-                if (keep == thinFrames.size) return Result(encoded, thinFrames.size)
-            }
-        } finally {
-            frames.forEach { it.recycle() }
+            keep = (keep * 0.7).toInt().coerceAtLeast(24)
+            if (keep == indices.size) return Result(encoded, indices.size)
         }
     }
 
-    /** Picks [count] evenly spaced frames and sums each skipped frame's delay into its kept frame. */
-    private fun thin(frames: List<Bitmap>, durations: List<Int>, count: Int): Pair<List<Bitmap>, List<Int>> {
-        if (count >= frames.size) return frames to durations
-        val kept = mutableListOf<Bitmap>()
+    /** Picks [count] evenly spaced frame indices and sums each skipped frame's delay into its kept frame. */
+    private fun thinIndices(total: Int, durations: List<Int>, count: Int): Pair<List<Int>, List<Int>> {
+        if (count >= total) return (0 until total).toList() to durations
+        val kept = mutableListOf<Int>()
         val delays = mutableListOf<Int>()
-        val span = frames.size.toDouble() / count
+        val span = total.toDouble() / count
         for (i in 0 until count) {
             val start = (i * span).toInt()
-            val end = ((i + 1) * span).toInt().coerceAtMost(frames.size)
-            kept.add(frames[start])
+            val end = ((i + 1) * span).toInt().coerceAtMost(total)
+            kept.add(start)
             delays.add((start until end).sumOf { durations[it] }.coerceIn(20, 655350))
         }
         return kept to delays

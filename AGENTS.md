@@ -2,84 +2,42 @@
 
 Compact instruction file for this repo. Every line answers "Would an agent likely miss this without help?"
 
-## Repo
+## Repo shape
 
-- Fork of `derkalle4/python3-idotmatrix-library` (reverse-engineered iDotMatrix BLE protocol)
-- Python lib: `idotmatrix/` package, Python >=3.12,<3.15
-- Android app in `android/` (gradle), **separate** from the Python package
-- Origin: `git@github.com:tuan-cre/idotmatrix-api-client.git`
+- Fork of `derkalle4/python3-idotmatrix-library`. Two separate deliverables share this repo: the Python library in `idotmatrix/` and the Android app ("iDotMatrix Studio", `com.tuancr.idotmatrix`) in `android/`. Android work and releases happen on the `android-app` branch.
+- Both implement the same reverse-engineered BLE wire protocol; the Android code is a port of the Python library. `docs/DEVICE-PROTOCOL.md` is the findings log — update it when you learn something new and tag certainty (`verified` / `app` / `claim` / `guess`).
+- Python (`pyproject.toml`, static `3.0.0`) and Android versioning are independent — do not conflate them.
 
-## Setup
+## Android app
 
-- Runtime deps: `bleak`, `pillow`, `cryptography`, `watchdog`
-- Install core lib: `poetry install` (or `pip install idotmatrix-api-client`)
-- Install lib + TUI: `poetry install --with test --extras tui`
-- Or via uv (used in CI/Justfile): `uv run --no-project --python 3.13 --with-editable . --with pytest ...`
-- `.venv` at repo root for Poetry; uv projects also create venv in `.venv`
+- No local SDK assumed: the APK is built by GitHub Actions (`.github/workflows/android.yml`, Java 17, SDK 35). On CI, a push/PR touching `android/**` runs `./gradlew testDebugUnitTest lintDebug` then `assembleDebug assembleRelease`.
+- With an SDK present, from `android/`: `./gradlew testDebugUnitTest lintDebug` for the CI gate; single test e.g. `./gradlew testDebugUnitTest --tests "com.tuancr.idotmatrix.ProtocolTest"`.
+- Deliberately framework-only: no AndroidX/Compose dependencies (`android.useAndroidX=false`, only JUnit for tests) — smaller APK, faster CI, protocol code ports 1:1 from Python. UI is drawn in code; `MainActivity.kt` is the huge UI shell (screens lazily built, shown/hidden; decoding/conversion/network off the main thread). `android/README.md` (Layout + status sections) is the maintained feature map — read it before UI/protocol work.
+- UI talks to devices only through the `DisplayClient` interface: `BleClient` (real BLE) or `DemoDisplay` (simulated 32x32, no hardware or Bluetooth permission needed; enable in Settings → Connection, or `adb shell am start -n com.tuancr.idotmatrix/.MainActivity --ez demo true`). Its `send*`/`request*` calls block — run them off the main thread (`io {}`).
+- Manifest gotchas: the broad `configChanges` on `MainActivity` exists because recreating the activity drops the Bluetooth connection; `BLUETOOTH_SCAN` needs `neverForLocation` or Android 12+ returns no scan results when Location is off. Don't "clean these up".
+- Protocol parity is test-enforced: Kotlin `ProtocolTest` compares against `android/app/src/test/resources/protocol_vectors.txt`, generated from the Python library (32x32 cases). After any Python protocol change, regenerate from the repo root and commit the regenerated files: `uv run --no-project --python 3.13 --with-editable . python android/tools/protocol_vectors.py`.
+- `android/tools/livetest.py` drives a headless x86_64 emulator via adb (needs desktop Linux + KVM, JDK 17, Android SDK, Pillow) — not usable on Termux/aarch64; there, verify via demo mode on a device plus CI.
+- Release builds minify/shrink with ProGuard (`app/build.gradle.kts`), so breakage can be release-only.
+- Live games (Games tab) render by pixel diff over the graffiti command — read `android/GAME-RENDERING.md` first (measured ~30 ms per acked command on Linux/BlueZ: ~11 fps for a 3-colour-group frame; Android interval unmeasured). Colour groups per frame are the command budget; game logic/ticks stay in pure Kotlin (`SnakeGame.kt`) with unit tests, diffs sent sequentially on the BLE IO thread, never pipelined. Snake's gamepad screen is the exception to the portrait lock (`SCREEN_ORIENTATION_SENSOR` while shown, restored on exit) — keep its layout weight-based so rotating sideways just reflows it.
 
-## Developer commands
+## Releasing the APK (tag flow)
 
-- `just --list`          — show all just targets
-- `just test`            — all tests (from tests/, runs pytest with `--n auto`, includes tui extras)
-- `just test-core`       — tests without `tui` extra (matches CI main job); excludes textual-dependent tests
-- `just test <name>`     — single test path, e.g. `just test clock_module_test.py::TestClockModule::test_show`
-- `just lint`            — flake8: `--select=E9,F63,F7,F82` then `--max-complexity=10 --max-line-length=127`
-- `just build`           — `poetry build`
-- `just docs`            — build docs site into `site/`: `zensical build --clean --strict` + `scripts/check-terms.py site`
-- `just docs-serve`      — preview docs on http://localhost:8002 (rebuilds on changes)
-- `make <target>`        — proxy to `just <target>` (default runs `just --list`)
+1. Bump **both** `versionCode` (must increase — the self-updater compares `versionCode` from the release's `version.json`) and `versionName` in `android/app/build.gradle.kts`, keeping the `versionCode = N` / `versionName = "X.Y.Z"` format: CI extracts them with `sed`. `AppUpdate.kt` hardcodes `api.github.com/repos/tuan-cre/idotmatrix-api-client/releases/latest`, verifies SHA-256 and that the APK is signed with the installed app's key, then hands off to the system installer.
+2. Commit on `android-app` (`Android: X.Y.Z — <summary>` — the subject becomes the update notes in `version.json`), push the branch, and wait for the Android workflow to go green.
+3. Tag `vX.Y.Z` matching `versionName` and push the tag **only when the user explicitly asks for a release**. The workflow then creates a GitHub Release with `idotmatrix-android-vX.Y.Z.apk` + `version.json`.
+4. Signing secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`) were configured on GitHub (verify names with `gh secret list`; never print values), so tagged releases are signed. Without them the workflow publishes the debug-signed APK instead. Never commit the keystore/passwords, and keep a backup — losing the key means updates can't be installed over existing installs.
+5. **Tag collision:** a `vX.Y.Z` Android tag also matches the `*.*.*` patterns in `docs.yml` and `python_publish.yaml`. It therefore also deploys that tag as the docs version/"latest", and attempts a PyPI publish, which currently fails on this fork (no PyPI trusted publisher configured — checked on the `v0.7.17`–`v0.8.0` tags). These are separate workflows: don't block an Android release on the PyPI failure, and don't rename Android tags without checking all three workflows.
 
-> Without `just`/`uv`: use `poetry install --with test` and `cd tests && pytest`.
+## Python library
 
-## How to run tests
+- Canonical runner is `just` (`make <target>` proxies to it): `just test` / `just test-core` (no TUI extra, matches CI), `just lint`, `just build` (`poetry build`), `just docs`. Just/uv/poetry all exist and are not interchangeable — tests run through uv, publishing through poetry.
+- Tests run from `tests/` (`asyncio_mode = auto`, so plain `async def test_*`; modules extend `tests.TestBase`). Single test: `just test clock_module_test.py::TestClockModule::test_show`.
+- No Bluetooth hardware needed: `tests.fake_device.FakeDeviceTestBase` + `FakeTransport` cover connection logic; `media_fixtures.py` generates media (set `IDM_TEST_MEDIA` for `real_media_sweep_test.py`).
+- Entrypoint: `IDotMatrixClient` (`idotmatrix/client.py`); modules subclass `IDotMatrixModule`, take a `ConnectionManager`, and send via `_send_bytes` / `protocol.build_command`. The TUI (`idotmatrix/tui/`, optional `tui` extra) must never be imported from core code — `tests/dependencies_test.py` enforces that.
+- Dependencies: update `pyproject.toml` and `poetry.lock` together (`poetry lock`); don't add deps without need. `just docs` is strict — a broken link/anchor fails the build, and `scripts/check-terms.py` validates `docs/javascripts/terms.js` anchors.
 
-- Tests: `cd tests && pytest -n auto --cov=../idotmatrix --cov-report=term-missing:skip-covered`
-- Without tui extras: `cd tests && uv_test_core python -m pytest -n auto --no-cov` (or `just test-core`)
-- Fake-device unit tests: use `tests.fake_device.FakeDeviceTestBase` (with `tests.fake_transport.FakeTransport`) to test ConnectionManager logic without Bluetooth hardware.
-- `media_fixtures.py` generates test pictures/animations; set env `IDM_TEST_MEDIA=<folder>` to run `just test real_media_sweep_test.py`
-- Coverage report generated; upload via CI artifact.
-- Each test module extends `tests.TestBase`; `asyncio_mode = auto` → write plain `async def test_*`.
-- Mock transport: `connection_manager = AsyncMock()`, assert `connection_manager.send_bytes.assert_awaited_once_with(data=bytearray(b'...'), response=False)`.
+## Avoid
 
-> **Important**: Do not commit `.venv/` or `.idea/`. Do not add dependencies without need; update `pyproject.toml` and `poetry.lock` together (`poetry lock`).
-
-## Architecture & entrypoints
-
-- Client: `from idotmatrix import IDotMatrixClient, ScreenSize`
-- `client.connect()` → discovers device (5 s) or connects by MAC; then `detect_screen_size()` if not given
-- Modules: `client.text`, `client.image`, `client.gif`, `client.clock`, `client.countdown`, `client.chronograph`, `client.alarm`, `client.scoreboard`, `client.eco`, `client.materials`, `client.music_sync`, `client.system`, `client.effect`, `client.graffiti`
-- Each module subclasses `IDotMatrixModule`, takes a `ConnectionManager`, sends via `self._send_bytes(data=..., response=...)`.
-- Commands: `protocol.build_command(protocol.SOME_COMMAND, *payload)` — writes length bytes.
-- Apps: `idotmatrix/apps/digital_picture_frame.py` (slideshow from folder)
-- TUI: `python -m idotmatrix.tui [/path/to/pictures]` → `idotmatrix-tui` entry point
-- BLE connection: `client.set_ble_device(ble_device)` for handover; `set_auto_reconnect`, `set_heartbeat`.
-
-## Documentation
-
-- Docs site: `docs/` built with Zensical (mkdocstrings plugin). Published to GitHub Pages via mike (dev → main, tag X.Y.Z → latest).
-- `just docs` builds; `just docs-serve` previews at http://localhost:8002.
-- A broken link or anchor fails `just docs` — fix docstrings or nav.
-- `scripts/check-terms.py` validates `docs/javascripts/terms.js` term→anchor links after build.
-- See `docs/index.md`, `docs/getting-started/`, `docs/configuration/`, `docs/guides/`, `docs/reference/`, `docs/development/`.
-- README links to docs without version: `https://markusressel.github.io/idotmatrix-api-client/guides/pictures/`.
-
-## Tooling & config
-
-- Poetry core build backend: `[build-system] requires = ["poetry-core>=2.0.0,<3.0.0"]; build-backend = "poetry.core.masonry.api"`.
-- `.github/workflows/pythonpackage.yml` uses `pip install poetry` + `poetry install --with test` + `poetry build`.
-- `.github/workflows/docs.yml` publishes docs to gh-pages via mike per release tag.
-- `.github/workflows/android.yml` builds APKs (debug + release) via Gradle; publishes to GitHub Release on tags.
-- Python publish: `.github/workflows/python_publish.yaml` builds + uploads to PyPI via `pypa/gh-action-pypi-publish`.
-- flake8: max-line-length=127, complexity=10, select=E9,F63,F7,F82; `--exit-zero` treats errors as warnings.
-- uv.lock + poetry.lock both present; Justfile + CI use uv; pyproject.toml declares `[project]` + `[tool.poetry.group.test]`.
-- `zensical.toml` configures mkdocstrings + mike version aliases; do not edit unless changing docs nav.
-
-## What to avoid
-
-- Do not assume `poetry` commands match `uv` or `just`; all three exist. Prefer `just` for task runner; use `uv run` for editable dev; use `poetry build` for publishing.
-- Do not add dependencies without need; update both `pyproject.toml` and `poetry.lock` (`poetry lock`).
-- Do not run TUI without `textual` and `textual-image` extras installed.
-- Do not import `textual` from `idotmatrix/` — it is the optional TUI extra; `tests/dependencies_test.py` checks that nothing outside `tui/` imports it.
-- Do not change BLE payload bytes, UUIDs, or public method signatures without verifying against protocol docs (`docs/DEVICE-PROTOCOL.md`).
-- Do not commit `site/`, `site/` artifacts, or generated docs (they are build outputs).
-- Do not test with real Bluetooth hardware; use `FakeDeviceTestBase` / `FakeTransport` for unit tests of connection logic.
+- Changing BLE payload bytes, UUIDs, or public Python signatures without updating `docs/DEVICE-PROTOCOL.md`, regenerating the Android protocol vectors, and testing both sides.
+- Testing against real Bluetooth hardware from CI/unit tests — use the fake transport (Python) or demo display (Android).
+- Committing generated outputs: `.venv/`, `.idea/`, `site/`, Android `build/`/`local.properties` (already gitignored).
