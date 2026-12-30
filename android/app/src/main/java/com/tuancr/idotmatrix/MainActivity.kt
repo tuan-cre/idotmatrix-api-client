@@ -2874,6 +2874,24 @@ class MainActivity : Activity() {
         return root
     }
 
+    /** Game frames follow the same balancing as pictures/drawing: raw game colours through the correction, pure black stays black (erase). */
+    private fun correctedGameFrame(frame: IntArray): IntArray {
+        val correction = getCorrection()
+        if (correction.isIdentity) return frame
+        val cache = mutableMapOf<Int, Int>()
+        return IntArray(frame.size) { i ->
+            val raw = frame[i]
+            if (raw == SnakeGame.BLACK) {
+                raw
+            } else {
+                cache.getOrPut(raw) {
+                    val c = correction.applyToRgb(Color.red(raw), Color.green(raw), Color.blue(raw))
+                    Color.rgb(c[0], c[1], c[2])
+                }
+            }
+        }
+    }
+
     private fun frameBitmap(frame: IntArray, width: Int, height: Int): Bitmap =
         Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
             setPixels(frame, 0, width, 0, 0, width, height)
@@ -2892,7 +2910,7 @@ class MainActivity : Activity() {
         snakeLastCommands = 0
         snakeFramesSent = 0
         val game = snakeGame!!
-        snakePreview?.setBitmap(frameBitmap(game.frame(), game.width, game.height))
+        snakePreview?.setBitmap(frameBitmap(correctedGameFrame(game.frame()), game.width, game.height))
         updateSnakeUi()
     }
 
@@ -2959,7 +2977,7 @@ class MainActivity : Activity() {
         val scoreBefore = game.score
         game.step()
         if (game.score > scoreBefore && game.alive && !game.won) buzz(35)
-        val frame = game.frame()
+        val frame = correctedGameFrame(game.frame())
         snakePreview?.setBitmap(frameBitmap(frame, game.width, game.height))
         sendSnakeFrame(frame, generation)
         if (!game.alive || game.won) {
