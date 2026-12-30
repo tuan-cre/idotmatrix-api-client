@@ -285,6 +285,42 @@ class MainActivity : Activity() {
         override fun run() = snakeTick()
     }
 
+    // ---- games (Pong live pixel-diff rendering) ----
+    private var pongGame: PongGame? = null
+    private var pongPrevFrame: IntArray? = null
+    private var pongClearPending = true
+    private var pongEverSent = false
+    private var pongRunning = false
+    private var pongGeneration = 0
+    private val pongSendBusy = AtomicBoolean(false)
+    private var pongPreview: PanelPreviewView? = null
+    private val pongStatusViews = mutableListOf<TextView>()
+    private val pongPlayButtons = mutableListOf<PixelButton>()
+    private var pongLastMs = 0L
+    private var pongLastCommands = 0
+    private var pongFramesSent = 0
+    private val pongTickRunnable = object : Runnable {
+        override fun run() = pongTick()
+    }
+
+    // ---- games (Tetris live pixel-diff rendering) ----
+    private var tetrisGame: TetrisGame? = null
+    private var tetrisPrevFrame: IntArray? = null
+    private var tetrisClearPending = true
+    private var tetrisEverSent = false
+    private var tetrisRunning = false
+    private var tetrisGeneration = 0
+    private val tetrisSendBusy = AtomicBoolean(false)
+    private var tetrisPreview: PanelPreviewView? = null
+    private val tetrisStatusViews = mutableListOf<TextView>()
+    private val tetrisPlayButtons = mutableListOf<PixelButton>()
+    private var tetrisLastMs = 0L
+    private var tetrisLastCommands = 0
+    private var tetrisFramesSent = 0
+    private val tetrisTickRunnable = object : Runnable {
+        override fun run() = tetrisTick()
+    }
+
     // ---- rhythm / player / mic ----
     private var playerTitleView: TextView? = null
     private var musicCountLabel: TextView? = null
@@ -1057,12 +1093,16 @@ class MainActivity : Activity() {
         } else {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
-        // Leaving the Snake screens stops the loop (and puts the clock back on the panel).
+        // Leaving a game screen stops its loop (and puts the clock back on the panel).
         if (id != SCREEN_SNAKE && id != SCREEN_SNAKE_PAD) stopSnakeOnLeave()
+        if (id != SCREEN_PONG) stopPongOnLeave()
+        if (id != SCREEN_TETRIS) stopTetrisOnLeave()
         when (id) {
             SCREEN_MODEL -> onModelSubtabShown()
             SCREEN_RHYTHM -> ensureMusicAccess()
             SCREEN_SNAKE, SCREEN_SNAKE_PAD -> updateSnakeUi()
+            SCREEN_PONG -> updatePongUi()
+            SCREEN_TETRIS -> updateTetrisUi()
             SCREEN_GRAFFITI -> ensureDrawingSize()
             SCREEN_ALARMS -> alarmSourceLabel?.text = alarmSourceText()
             SCREEN_MAINTENANCE -> {
@@ -1084,6 +1124,8 @@ class MainActivity : Activity() {
         SCREEN_GAMES -> "Games"
         SCREEN_SNAKE -> "Snake"
         SCREEN_SNAKE_PAD -> "Snake — Gamepad"
+        SCREEN_PONG -> "Pong"
+        SCREEN_TETRIS -> "Tetris"
         SCREEN_SETTINGS -> "Settings"
         SCREEN_PICTURE -> "Picture"
         SCREEN_GIF -> "Animation"
@@ -1946,6 +1988,8 @@ class MainActivity : Activity() {
         SCREEN_GAMES -> buildGames()
         SCREEN_SNAKE -> buildSnake()
         SCREEN_SNAKE_PAD -> buildSnakePad()
+        SCREEN_PONG -> buildPong()
+        SCREEN_TETRIS -> buildTetris()
         SCREEN_SETTINGS -> buildSettings()
         SCREEN_PICTURE -> buildPictureEditor()
         SCREEN_GIF -> buildGifEditor()
@@ -2617,22 +2661,34 @@ class MainActivity : Activity() {
     private fun buildGames(): View {
         val (scroll, page) = scrollPage()
         page.addView(sectionHeader(this, "Playable"))
-        val snakeCard = pixelCard(this).apply {
+        page.addView(gameCard("Snake", "Live pixel-diff over BLE · about 10 fps on the panel", SCREEN_SNAKE))
+        page.addView(gameCard("Pong", "You (cyan) vs the panel (magenta) · first to 7", SCREEN_PONG))
+        page.addView(gameCard("Tetris", "Falling blocks · gravity speeds up as you level", SCREEN_TETRIS))
+        page.addView(pixelBody(this, "Games run on the phone and stream pixel diffs to the panel — the panel itself has no input.", 12f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 12) }
+        })
+        return scroll
+    }
+
+    /** One tappable row on the Games tab: game title, one-line description, chevron. */
+    private fun gameCard(title: String, description: String, screen: String): View {
+        val card = pixelCard(this).apply {
             isClickable = true
             isFocusable = true
-            contentDescription = "Snake"
-            setOnClickListener { openScreen(SCREEN_SNAKE) }
+            contentDescription = title
+            setOnClickListener { openScreen(screen) }
         }
-        page.addView(snakeCard)
         val row = horizontalRow(this, 0).apply { gravity = Gravity.CENTER_VERTICAL }
-        snakeCard.addView(row)
+        card.addView(row)
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         row.addView(texts)
-        texts.addView(pixelText(this, "Snake", 16f, PixelTheme.TEXT, bold = true))
-        texts.addView(pixelBody(this, "Live pixel-diff over BLE · about 10 fps on the panel", 12f))
+        texts.addView(pixelText(this, title, 16f, PixelTheme.TEXT, bold = true))
+        texts.addView(pixelBody(this, description, 12f))
         row.addView(PixelIconView(this).apply {
             icon = "chevron_right"
             tint = PixelTheme.TEXT_MUTED
@@ -2640,22 +2696,7 @@ class MainActivity : Activity() {
                 PixelTheme.dp(this@MainActivity, 22), PixelTheme.dp(this@MainActivity, 22)
             )
         })
-
-        page.addView(sectionHeader(this, "In the lab"))
-        val soonCard = pixelCard(this)
-        page.addView(soonCard)
-        soonCard.addView(pixelText(this, "Pong · Tetris", 15f, PixelTheme.TEXT, bold = true))
-        soonCard.addView(pixelBody(this, "Next up on the same live renderer (Pong measured ~11 fps; Tetris renders on change).", 12f).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
-        })
-        page.addView(pixelBody(this, "Games run on the phone and stream pixel diffs to the panel — the panel itself has no input.", 12f).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 12) }
-        })
-        return scroll
+        return card
     }
 
     private fun buildSnake(): View {
@@ -3068,6 +3109,538 @@ class MainActivity : Activity() {
                 "${snakeLastCommands} cmd · ${snakeLastMs} ms" + if (snakeRunning) "" else " · paused"
         }
         snakeStatusViews.forEach { it.text = status }
+    }
+
+    private fun buildPong(): View {
+        val (scroll, page) = scrollPage()
+        page.addView(sectionHeader(this, "Pong"))
+        val preview = PanelPreviewView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 300)
+            )
+            setConnected(ble.isConnected)
+            var lastY = 0f
+            var carry = 0f
+            setOnTouchListener { v, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        lastY = event.y
+                        carry = 0f
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val panelHeight = (pongGame?.height ?: currentScreenSize().height).toFloat()
+                        if (v.height > 0) {
+                            val rows = (event.y - lastY) * panelHeight / v.height + carry
+                            val step = rows.toInt()
+                            if (step != 0) {
+                                pongMovePlayer(step)
+                                carry = rows - step
+                            }
+                        }
+                        lastY = event.y
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        pongPreview = preview
+        page.addView(preview)
+
+        val status = pixelText(this, "Player 0 · AI 0", 14f, PixelTheme.TEXT, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 10) }
+        }
+        pongStatusViews.add(status)
+        page.addView(status)
+
+        val buttonRow = horizontalRow(this, 8)
+        page.addView(buttonRow)
+        val play = pixelButton(this, "Start", fill = PixelTheme.GREEN_DARK) { togglePong() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        pongPlayButtons.add(play)
+        buttonRow.addView(play)
+        stackedButton(buttonRow, this, "Restart", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { restartPong() }
+
+        // Hold-to-move paddle buttons: one step on press, then repeat while held.
+        fun paddleButton(row: LinearLayout, label: String, dy: Int) {
+            val button = stackedButton(row, this, label, weight = 1f) { }
+            val repeat = object : Runnable {
+                override fun run() {
+                    pongMovePlayer(dy)
+                    mainHandler.postDelayed(this, 90)
+                }
+            }
+            button.setOnTouchListener { v, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.isPressed = true
+                        pongMovePlayer(dy)
+                        mainHandler.postDelayed(repeat, 140)
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        mainHandler.removeCallbacks(repeat)
+                        v.isPressed = false
+                        v.performClick()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        val paddleRow = horizontalRow(this, 6)
+        page.addView(paddleRow)
+        paddleButton(paddleRow, "Up", -1)
+        paddleButton(paddleRow, "Down", 1)
+
+        page.addView(pixelBody(this, "Drag the preview or hold Up/Down to move the cyan paddle (left). First to 7 wins. Leaving stops the game and puts the clock back on the panel.", 12f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 12) }
+        })
+        newPongGame()
+        return scroll
+    }
+
+    private fun newPongGame() {
+        stopPongLoop()
+        val size = currentScreenSize()
+        pongGame = PongGame(size.width, size.height)
+        pongGeneration++
+        pongPrevFrame = null
+        pongClearPending = true
+        pongEverSent = false
+        pongSendBusy.set(false)
+        pongLastMs = 0
+        pongLastCommands = 0
+        pongFramesSent = 0
+        val game = pongGame!!
+        pongPreview?.setBitmap(frameBitmap(correctedGameFrame(game.frame()), game.width, game.height))
+        updatePongUi()
+    }
+
+    private fun pongMovePlayer(dy: Int) {
+        pongGame?.movePlayer(dy)
+        renderPongNow()
+    }
+
+    private fun renderPongNow() {
+        val game = pongGame ?: return
+        val frame = correctedGameFrame(game.frame())
+        pongPreview?.setBitmap(frameBitmap(frame, game.width, game.height))
+        sendPongFrame(frame, pongGeneration)
+    }
+
+    private fun togglePong() {
+        val game = pongGame ?: return
+        if (pongRunning) {
+            stopPongLoop()
+            updatePongUi()
+            return
+        }
+        if (game.finished) newPongGame()
+        startPongLoop()
+    }
+
+    private fun restartPong() {
+        newPongGame()
+        startPongLoop()
+    }
+
+    private fun startPongLoop() {
+        pongRunning = true
+        mainHandler.removeCallbacks(pongTickRunnable)
+        mainHandler.postDelayed(pongTickRunnable, 0)
+        updatePongUi()
+    }
+
+    private fun stopPongLoop() {
+        pongRunning = false
+        mainHandler.removeCallbacks(pongTickRunnable)
+    }
+
+    /** Leaving the Pong screen: stop ticking and put the clock back on the panel. */
+    private fun stopPongOnLeave() {
+        if (pongGame == null) return
+        stopPongLoop()
+        pongGeneration++
+        if (pongEverSent && ble.isConnected) {
+            val client = ble
+            client.io {
+                client.sendCommand(Protocol.setTimeCommand(), waitForAck = false)
+                val c = correctedChosenColor()
+                client.sendCommand(
+                    Protocol.clockCommand(
+                        clockStylePos, clockDateToggle?.checked ?: true, clock24Toggle?.checked ?: true,
+                        c[0], c[1], c[2],
+                    ),
+                )
+            }
+        }
+        pongEverSent = false
+        pongPrevFrame = null
+        pongClearPending = true
+        pongSendBusy.set(false)
+    }
+
+    private fun pongTick() {
+        if (!pongRunning) return
+        val game = pongGame ?: return
+        val generation = pongGeneration
+        val goalsBefore = game.playerScore + game.aiScore
+        game.step()
+        if (game.playerScore + game.aiScore > goalsBefore && !game.finished) buzz(35)
+        val frame = correctedGameFrame(game.frame())
+        pongPreview?.setBitmap(frameBitmap(frame, game.width, game.height))
+        sendPongFrame(frame, generation)
+        if (game.finished) {
+            pongRunning = false
+            buzz(160)
+            if (game.playerWon) {
+                setStatus("Pong match won — ${game.playerScore}:${game.aiScore}.", KIND_SUCCESS)
+            } else {
+                setStatus("Pong match lost — ${game.playerScore}:${game.aiScore}.", KIND_ERROR)
+            }
+            updatePongUi()
+            return
+        }
+        updatePongUi()
+        mainHandler.postDelayed(pongTickRunnable, game.tickMs())
+    }
+
+    /** Same send contract as [sendSnakeFrame]: at most one frame in flight, diffed against the last acked frame. */
+    private fun sendPongFrame(frame: IntArray, generation: Int) {
+        val game = pongGame ?: return
+        if (!ble.isConnected) return
+        if (!pongSendBusy.compareAndSet(false, true)) return
+        val client = ble
+        val clear = pongClearPending && pongPrevFrame == null
+        val baseline = pongPrevFrame ?: if (clear) IntArray(frame.size) { PongGame.BLACK } else null
+        val diff = GameDiff.diff(baseline, frame, game.width, game.height)
+        val perCommand = Protocol.graffitiPixelsPerCommand(client.blePacketSize)
+        val commands = (if (clear) 1 else 0) + diff.values.sumOf { (it.size + perCommand - 1) / perCommand }
+        val queued = client.io {
+            if (pongGeneration != generation) return@io
+            val started = System.nanoTime()
+            var ok = true
+            try {
+                if (clear) ok = client.sendCommand(Protocol.fullscreenColorCommand(0, 0, 0))
+                if (ok) ok = sendPixels(client, diff, cancellable = false) { }
+            } catch (_: Exception) {
+                ok = false
+            }
+            val ms = (System.nanoTime() - started) / 1_000_000
+            runOnUiThread {
+                if (pongGeneration != generation) return@runOnUiThread
+                pongSendBusy.set(false)
+                pongLastMs = ms
+                pongLastCommands = commands
+                if (ok) {
+                    pongPrevFrame = frame
+                    pongClearPending = false
+                    pongEverSent = true
+                    pongFramesSent++
+                } else {
+                    // Partial frame on the panel: force a full resync next frame.
+                    pongPrevFrame = null
+                    pongClearPending = false
+                    setStatus("A game frame could not be sent — resyncing.")
+                }
+                updatePongUi()
+            }
+        }
+        if (!queued) {
+            pongSendBusy.set(false)
+            pongPrevFrame = null
+            pongClearPending = false
+        }
+    }
+
+    private fun updatePongUi() {
+        val game = pongGame
+        val label = when {
+            game == null -> "Start"
+            pongRunning -> "Pause"
+            game.finished -> "Play again"
+            pongFramesSent > 0 -> "Resume"
+            else -> "Start"
+        }
+        pongPlayButtons.forEach { it.text = label }
+        val fps = if (pongLastMs > 0) 1000.0 / pongLastMs else 0.0
+        val status = when {
+            game == null -> ""
+            game.finished -> "Match over · Player ${game.playerScore} · AI ${game.aiScore}"
+            else -> "Player ${game.playerScore} · AI ${game.aiScore} · ${String.format(Locale.US, "%.1f", fps)} fps · " +
+                "${pongLastCommands} cmd · ${pongLastMs} ms" + if (pongRunning) "" else " · paused"
+        }
+        pongStatusViews.forEach { it.text = status }
+    }
+
+    private fun buildTetris(): View {
+        val (scroll, page) = scrollPage()
+        page.addView(sectionHeader(this, "Tetris"))
+        val preview = PanelPreviewView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 300)
+            )
+            setConnected(ble.isConnected)
+            var downX = 0f
+            var downY = 0f
+            setOnTouchListener { _, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = event.x
+                        downY = event.y
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        val dx = event.x - downX
+                        val dy = event.y - downY
+                        when {
+                            Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 24 -> tetrisMove(if (dx > 0) 1 else -1)
+                            dy > 24 -> tetrisSoftDrop()
+                            else -> tetrisRotate()
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        tetrisPreview = preview
+        page.addView(preview)
+
+        val status = pixelText(this, "Score 0", 14f, PixelTheme.TEXT, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 10) }
+        }
+        tetrisStatusViews.add(status)
+        page.addView(status)
+
+        val buttonRow = horizontalRow(this, 8)
+        page.addView(buttonRow)
+        val play = pixelButton(this, "Start", fill = PixelTheme.GREEN_DARK) { toggleTetris() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        tetrisPlayButtons.add(play)
+        buttonRow.addView(play)
+        stackedButton(buttonRow, this, "Restart", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { restartTetris() }
+
+        val moveRow = horizontalRow(this, 6)
+        page.addView(moveRow)
+        stackedButton(moveRow, this, "Left", weight = 1f) { tetrisMove(-1) }
+        stackedButton(moveRow, this, "Rotate", weight = 1f) { tetrisRotate() }
+        stackedButton(moveRow, this, "Right", weight = 1f) { tetrisMove(1) }
+        val dropRow = horizontalRow(this, 6)
+        page.addView(dropRow)
+        stackedButton(dropRow, this, "Down", weight = 1f) { tetrisSoftDrop() }
+        stackedButton(dropRow, this, "Drop", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { tetrisHardDrop() }
+
+        page.addView(pixelBody(this, "Buttons or swipes on the preview: sideways moves, swipe down (or Down) drops one cell, tap/swipe up rotates, Drop locks the piece. The grey piece is where it will land. Leaving stops the game and puts the clock back on the panel.", 12f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 12) }
+        })
+        newTetrisGame()
+        return scroll
+    }
+
+    private fun newTetrisGame() {
+        stopTetrisLoop()
+        val size = currentScreenSize()
+        tetrisGame = TetrisGame(size.width, size.height)
+        tetrisGeneration++
+        tetrisPrevFrame = null
+        tetrisClearPending = true
+        tetrisEverSent = false
+        tetrisSendBusy.set(false)
+        tetrisLastMs = 0
+        tetrisLastCommands = 0
+        tetrisFramesSent = 0
+        val game = tetrisGame!!
+        tetrisPreview?.setBitmap(frameBitmap(correctedGameFrame(game.frame()), game.width, game.height))
+        updateTetrisUi()
+    }
+
+    private fun tetrisMove(dx: Int) {
+        val game = tetrisGame ?: return
+        if (game.move(dx)) renderTetrisNow()
+    }
+
+    private fun tetrisRotate() {
+        val game = tetrisGame ?: return
+        if (game.rotate()) renderTetrisNow()
+    }
+
+    private fun tetrisSoftDrop() {
+        val game = tetrisGame ?: return
+        game.softDrop()
+        renderTetrisNow()
+    }
+
+    private fun tetrisHardDrop() {
+        val game = tetrisGame ?: return
+        if (game.gameOver) return
+        game.hardDrop()
+        buzz(20)
+        renderTetrisNow()
+    }
+
+    private fun renderTetrisNow() {
+        val game = tetrisGame ?: return
+        val frame = correctedGameFrame(game.frame())
+        tetrisPreview?.setBitmap(frameBitmap(frame, game.width, game.height))
+        sendTetrisFrame(frame, tetrisGeneration)
+        updateTetrisUi()
+    }
+
+    private fun toggleTetris() {
+        val game = tetrisGame ?: return
+        if (tetrisRunning) {
+            stopTetrisLoop()
+            updateTetrisUi()
+            return
+        }
+        if (game.gameOver) newTetrisGame()
+        startTetrisLoop()
+    }
+
+    private fun restartTetris() {
+        newTetrisGame()
+        startTetrisLoop()
+    }
+
+    private fun startTetrisLoop() {
+        tetrisRunning = true
+        mainHandler.removeCallbacks(tetrisTickRunnable)
+        mainHandler.postDelayed(tetrisTickRunnable, 0)
+        updateTetrisUi()
+    }
+
+    private fun stopTetrisLoop() {
+        tetrisRunning = false
+        mainHandler.removeCallbacks(tetrisTickRunnable)
+    }
+
+    /** Leaving the Tetris screen: stop ticking and put the clock back on the panel. */
+    private fun stopTetrisOnLeave() {
+        if (tetrisGame == null) return
+        stopTetrisLoop()
+        tetrisGeneration++
+        if (tetrisEverSent && ble.isConnected) {
+            val client = ble
+            client.io {
+                client.sendCommand(Protocol.setTimeCommand(), waitForAck = false)
+                val c = correctedChosenColor()
+                client.sendCommand(
+                    Protocol.clockCommand(
+                        clockStylePos, clockDateToggle?.checked ?: true, clock24Toggle?.checked ?: true,
+                        c[0], c[1], c[2],
+                    ),
+                )
+            }
+        }
+        tetrisEverSent = false
+        tetrisPrevFrame = null
+        tetrisClearPending = true
+        tetrisSendBusy.set(false)
+    }
+
+    private fun tetrisTick() {
+        if (!tetrisRunning) return
+        val game = tetrisGame ?: return
+        val generation = tetrisGeneration
+        val scoreBefore = game.score
+        game.step()
+        if (game.score > scoreBefore && !game.gameOver) buzz(35)
+        val frame = correctedGameFrame(game.frame())
+        tetrisPreview?.setBitmap(frameBitmap(frame, game.width, game.height))
+        sendTetrisFrame(frame, generation)
+        if (game.gameOver) {
+            tetrisRunning = false
+            buzz(160)
+            setStatus("Tetris game over — score ${game.score}, ${game.lines} lines.", KIND_ERROR)
+            updateTetrisUi()
+            return
+        }
+        updateTetrisUi()
+        mainHandler.postDelayed(tetrisTickRunnable, game.tickMs())
+    }
+
+    /** Same send contract as [sendSnakeFrame]: at most one frame in flight, diffed against the last acked frame. */
+    private fun sendTetrisFrame(frame: IntArray, generation: Int) {
+        val game = tetrisGame ?: return
+        if (!ble.isConnected) return
+        if (!tetrisSendBusy.compareAndSet(false, true)) return
+        val client = ble
+        val clear = tetrisClearPending && tetrisPrevFrame == null
+        val baseline = tetrisPrevFrame ?: if (clear) IntArray(frame.size) { TetrisGame.BLACK } else null
+        val diff = GameDiff.diff(baseline, frame, game.width, game.height)
+        val perCommand = Protocol.graffitiPixelsPerCommand(client.blePacketSize)
+        val commands = (if (clear) 1 else 0) + diff.values.sumOf { (it.size + perCommand - 1) / perCommand }
+        val queued = client.io {
+            if (tetrisGeneration != generation) return@io
+            val started = System.nanoTime()
+            var ok = true
+            try {
+                if (clear) ok = client.sendCommand(Protocol.fullscreenColorCommand(0, 0, 0))
+                if (ok) ok = sendPixels(client, diff, cancellable = false) { }
+            } catch (_: Exception) {
+                ok = false
+            }
+            val ms = (System.nanoTime() - started) / 1_000_000
+            runOnUiThread {
+                if (tetrisGeneration != generation) return@runOnUiThread
+                tetrisSendBusy.set(false)
+                tetrisLastMs = ms
+                tetrisLastCommands = commands
+                if (ok) {
+                    tetrisPrevFrame = frame
+                    tetrisClearPending = false
+                    tetrisEverSent = true
+                    tetrisFramesSent++
+                } else {
+                    // Partial frame on the panel: force a full resync next frame.
+                    tetrisPrevFrame = null
+                    tetrisClearPending = false
+                    setStatus("A game frame could not be sent — resyncing.")
+                }
+                updateTetrisUi()
+            }
+        }
+        if (!queued) {
+            tetrisSendBusy.set(false)
+            tetrisPrevFrame = null
+            tetrisClearPending = false
+        }
+    }
+
+    private fun updateTetrisUi() {
+        val game = tetrisGame
+        val label = when {
+            game == null -> "Start"
+            tetrisRunning -> "Pause"
+            game.gameOver -> "Play again"
+            tetrisFramesSent > 0 -> "Resume"
+            else -> "Start"
+        }
+        tetrisPlayButtons.forEach { it.text = label }
+        val fps = if (tetrisLastMs > 0) 1000.0 / tetrisLastMs else 0.0
+        val status = when {
+            game == null -> ""
+            game.gameOver -> "Game over · Score ${game.score} · ${game.lines} lines"
+            else -> "Score ${game.score} · ${game.lines} lines · level ${game.level} · " +
+                "${String.format(Locale.US, "%.1f", fps)} fps · ${tetrisLastCommands} cmd · ${tetrisLastMs} ms" +
+                if (tetrisRunning) "" else " · paused"
+        }
+        tetrisStatusViews.forEach { it.text = status }
     }
 
     /** Short haptic tick for gamepad/joystick feedback; silently does nothing without a vibrator. */
@@ -6067,6 +6640,8 @@ class MainActivity : Activity() {
         private const val SCREEN_GAMES = "tab_games"
         private const val SCREEN_SNAKE = "sub_snake"
         private const val SCREEN_SNAKE_PAD = "sub_snake_pad"
+        private const val SCREEN_PONG = "sub_pong"
+        private const val SCREEN_TETRIS = "sub_tetris"
         private const val SCREEN_SETTINGS = "tab_settings"
 
         /** Tabs by stable id (label, icon name); the id is also the saved-tab key, so inserting a tab never shifts saved positions. */

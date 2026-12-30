@@ -30,8 +30,9 @@ against the installed signing certificate, then handed to the system installer).
 tabs are Home / Model / Rhythm / Games / Settings — Model holds the Local (My
 Material) and Cloud subtabs, and Games holds live-rendered panel games (Snake
 is playable, with an eyes-free joystick gamepad screen that also works rotated
-sideways; Pong/Tetris are next — see `GAME-RENDERING.md` for the measured
-pixel-diff rates); editors (Graffiti,
+sideways; since 0.9.2 Pong — you vs the panel's AI paddle, first to 7 — and
+Tetris — gravity, ghost piece and next-piece preview — are playable too; see
+`GAME-RENDERING.md` for the measured pixel-diff rates); editors (Graffiti,
 Animation, Text, Picture) and tools (Clock & Timers, Color & Effects, Alarms,
 Device Slots) open as full-screen sub-screens. Screens are built lazily once
 and only shown/hidden; all decoding/conversion/network work runs off the main
@@ -203,5 +204,6 @@ come from the Python library; `tools/protocol_vectors.py` writes them again afte
   `PanelPreviewView.kt` — the framed LED preview
 - `GifCodec.kt` — GIF decode/composite, median-cut palette + GIF/LZW encode,
   `CloudGallery.kt` — the vendor gallery client (AES/MD5 signing, rate limited)
-- `SnakeGame.kt` + `GameDiff` — pure Snake logic and the colour-grouped frame
-  diff for live games; `GAME-RENDERING.md` documents the measured rates
+- `SnakeGame.kt`, `PongGame.kt`, `TetrisGame.kt` + `GameDiff` — pure game
+  logic (Snake, Pong vs AI, Tetris) and the colour-grouped frame diff for
+  live games; `GAME-RENDERING.md` documents the measured rates
