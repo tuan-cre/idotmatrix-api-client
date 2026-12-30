@@ -29,7 +29,8 @@ Updates checks on demand; the APK is downloaded, checksum-verified, checked
 against the installed signing certificate, then handed to the system installer). The five
 tabs are Home / Model / Rhythm / Games / Settings — Model holds the Local (My
 Material) and Cloud subtabs, and Games holds live-rendered panel games (Snake
-is playable; Pong/Tetris are next — see `GAME-RENDERING.md` for the measured
+is playable, with an eyes-free joystick gamepad screen that also works rotated
+sideways; Pong/Tetris are next — see `GAME-RENDERING.md` for the measured
 pixel-diff rates); editors (Graffiti,
 Animation, Text, Picture) and tools (Clock & Timers, Color & Effects, Alarms,
 Device Slots) open as full-screen sub-screens. Screens are built lazily once

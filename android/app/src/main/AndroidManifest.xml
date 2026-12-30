@@ -36,6 +36,9 @@
          (the user still confirms the install in the system dialog). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Gamepad-mode haptics (direction ticks, eat/death buzz); normal permission, never prompted. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
     <uses-feature
         android:name="android.hardware.bluetooth_le"
         android:required="false" />

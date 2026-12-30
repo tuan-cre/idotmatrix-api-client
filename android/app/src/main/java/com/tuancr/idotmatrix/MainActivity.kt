@@ -10,6 +10,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -25,6 +26,8 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -273,8 +276,8 @@ class MainActivity : Activity() {
     private var snakeGeneration = 0
     private val snakeSendBusy = AtomicBoolean(false)
     private var snakePreview: PanelPreviewView? = null
-    private var snakeStatusView: TextView? = null
-    private var snakePlayButton: PixelButton? = null
+    private val snakeStatusViews = mutableListOf<TextView>()
+    private val snakePlayButtons = mutableListOf<PixelButton>()
     private var snakeLastMs = 0L
     private var snakeLastCommands = 0
     private var snakeFramesSent = 0
@@ -547,6 +550,8 @@ class MainActivity : Activity() {
         hotbarSlots.clear()
         hotbarLabels.clear()
         hotbarIcons.clear()
+        snakeStatusViews.clear()
+        snakePlayButtons.clear()
         screensBuilt.clear()
         val shell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1045,12 +1050,18 @@ class MainActivity : Activity() {
     }
 
     private fun onScreenShown(id: String) {
-        // Leaving the Snake screen stops its loop (and puts the clock back on the panel).
-        if (id != SCREEN_SNAKE) stopSnakeOnLeave()
+        // The gamepad screen may be rotated sideways; everywhere else stays portrait (the manifest lock).
+        requestedOrientation = if (id == SCREEN_SNAKE_PAD) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        // Leaving the Snake screens stops the loop (and puts the clock back on the panel).
+        if (id != SCREEN_SNAKE && id != SCREEN_SNAKE_PAD) stopSnakeOnLeave()
         when (id) {
             SCREEN_MODEL -> onModelSubtabShown()
             SCREEN_RHYTHM -> ensureMusicAccess()
-            SCREEN_SNAKE -> updateSnakeUi()
+            SCREEN_SNAKE, SCREEN_SNAKE_PAD -> updateSnakeUi()
             SCREEN_GRAFFITI -> ensureDrawingSize()
             SCREEN_ALARMS -> alarmSourceLabel?.text = alarmSourceText()
             SCREEN_MAINTENANCE -> {
@@ -1071,6 +1082,7 @@ class MainActivity : Activity() {
         SCREEN_RHYTHM -> "Rhythm"
         SCREEN_GAMES -> "Games"
         SCREEN_SNAKE -> "Snake"
+        SCREEN_SNAKE_PAD -> "Snake — Gamepad"
         SCREEN_SETTINGS -> "Settings"
         SCREEN_PICTURE -> "Picture"
         SCREEN_GIF -> "Animation"
@@ -1932,6 +1944,7 @@ class MainActivity : Activity() {
         SCREEN_RHYTHM -> buildRhythm()
         SCREEN_GAMES -> buildGames()
         SCREEN_SNAKE -> buildSnake()
+        SCREEN_SNAKE_PAD -> buildSnakePad()
         SCREEN_SETTINGS -> buildSettings()
         SCREEN_PICTURE -> buildPictureEditor()
         SCREEN_GIF -> buildGifEditor()
@@ -2684,7 +2697,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 10) }
         }
-        snakeStatusView = status
+        snakeStatusViews.add(status)
         page.addView(status)
 
         val buttonRow = horizontalRow(this, 8)
@@ -2692,9 +2705,10 @@ class MainActivity : Activity() {
         val play = pixelButton(this, "Start", fill = PixelTheme.GREEN_DARK) { toggleSnake() }.apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        snakePlayButton = play
+        snakePlayButtons.add(play)
         buttonRow.addView(play)
         stackedButton(buttonRow, this, "Restart", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { restartSnake() }
+        stackedButton(buttonRow, this, "Gamepad", weight = 1f) { openScreen(SCREEN_SNAKE_PAD) }
 
         val upRow = horizontalRow(this, 10)
         page.addView(upRow)
@@ -2707,13 +2721,157 @@ class MainActivity : Activity() {
         stackedButton(padRow, this, "Down", weight = 1f) { snakeQueue(SnakeGame.Direction.DOWN) }
         stackedButton(padRow, this, "Right", weight = 1f) { snakeQueue(SnakeGame.Direction.RIGHT) }
 
-        page.addView(pixelBody(this, "Swipe the preview or use the pad. Leaving this screen stops the game and puts the clock back on the panel.", 12f).apply {
+        page.addView(pixelBody(this, "Swipe the preview or use the keys. Gamepad mode is eyes-free: joystick steering while you watch the panel — rotate sideways and the layout follows. Leaving stops the game and puts the clock back on the panel.", 12f).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 12) }
         })
         newSnakeGame()
         return scroll
+    }
+
+    /**
+     * Eyes-free gamepad screen: no preview, a thumb joystick at the bottom left and the
+     * action buttons at the right, so the player watches the panel. The layout is purely
+     * fixed-size plus weights, so rotating the phone sideways (allowed here, see
+     * [onScreenShown]) simply reflows it — joystick left, buttons right.
+     */
+    private fun buildSnakePad(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = PixelTheme.dp(this@MainActivity, 16)
+            setPadding(p, p, p, p)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val topRow = horizontalRow(this, 0).apply { gravity = Gravity.CENTER_VERTICAL }
+        root.addView(topRow)
+        topRow.addView(pixelIconButton(this, "back", "Exit gamepad", sizeDp = 44) { goBack() })
+        val status = pixelText(this, "Score 0", 14f, PixelTheme.TEXT, bold = true).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        snakeStatusViews.add(status)
+        topRow.addView(status)
+        topRow.addView(pixelIconButton(this, "refresh", "Restart", sizeDp = 44) { restartSnake() })
+
+        // Empty middle: the player's eyes are on the panel, not the phone.
+        root.addView(View(this), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        root.addView(controls)
+
+        val joySize = PixelTheme.dp(this, 176)
+        val joystick = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(joySize, joySize)
+            contentDescription = "Joystick — drag to steer"
+            isClickable = true
+            isFocusable = true
+            val base = View(this@MainActivity).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(PixelTheme.PANEL)
+                    setStroke(PixelTheme.dp(this@MainActivity, 2), PixelTheme.ACCENT)
+                }
+                val baseSize = PixelTheme.dp(this@MainActivity, 144)
+                layoutParams = FrameLayout.LayoutParams(baseSize, baseSize, Gravity.CENTER)
+            }
+            addView(base)
+            val knob = View(this@MainActivity).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(PixelTheme.GREEN_DARK)
+                    setStroke(PixelTheme.dp(this@MainActivity, 1), PixelTheme.TOOLTIP_BORDER)
+                }
+                elevation = PixelTheme.dp(this@MainActivity, 4).toFloat()
+                val knobSize = PixelTheme.dp(this@MainActivity, 64)
+                layoutParams = FrameLayout.LayoutParams(knobSize, knobSize, Gravity.CENTER)
+            }
+            addView(knob)
+            var lastDir: SnakeGame.Direction? = null
+            setOnTouchListener { v, event ->
+                val cx = v.width / 2f
+                val cy = v.height / 2f
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                        var dx = event.x - cx
+                        var dy = event.y - cy
+                        val len = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                        val maxTravel = PixelTheme.dp(this@MainActivity, 48).toFloat()
+                        if (len > maxTravel) {
+                            dx *= maxTravel / len
+                            dy *= maxTravel / len
+                        }
+                        knob.translationX = dx
+                        knob.translationY = dy
+                        val deadZone = PixelTheme.dp(this@MainActivity, 26).toFloat()
+                        if (len > deadZone) {
+                            val dir = if (Math.abs(dx) > Math.abs(dy)) {
+                                if (dx > 0) SnakeGame.Direction.RIGHT else SnakeGame.Direction.LEFT
+                            } else {
+                                if (dy > 0) SnakeGame.Direction.DOWN else SnakeGame.Direction.UP
+                            }
+                            if (dir != lastDir) {
+                                lastDir = dir
+                                snakeQueue(dir)
+                                buzz(12)
+                            }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        knob.translationX = 0f
+                        knob.translationY = 0f
+                        lastDir = null
+                        v.performClick()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        controls.addView(joystick)
+
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = PixelTheme.dp(this@MainActivity, 16)
+            }
+        }
+        controls.addView(actions)
+        val play = pixelButton(this, "Start", fill = PixelTheme.GREEN_DARK) { toggleSnake() }.apply {
+            minimumHeight = PixelTheme.dp(this@MainActivity, 56)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        snakePlayButtons.add(play)
+        actions.addView(play)
+        val restart = pixelButton(this, "Restart", fill = PixelTheme.BTN_SECONDARY) { restartSnake() }.apply {
+            minimumHeight = PixelTheme.dp(this@MainActivity, 56)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 12) }
+        }
+        actions.addView(restart)
+        actions.addView(pixelText(this, "Drag the stick · eyes on the panel", 11.5f, PixelTheme.TEXT_MUTED).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 10) }
+        })
+
+        updateSnakeUi()
+        return root
     }
 
     private fun frameBitmap(frame: IntArray, width: Int, height: Int): Bitmap =
@@ -2798,12 +2956,15 @@ class MainActivity : Activity() {
         if (!snakeRunning) return
         val game = snakeGame ?: return
         val generation = snakeGeneration
+        val scoreBefore = game.score
         game.step()
+        if (game.score > scoreBefore && game.alive && !game.won) buzz(35)
         val frame = game.frame()
         snakePreview?.setBitmap(frameBitmap(frame, game.width, game.height))
         sendSnakeFrame(frame, generation)
         if (!game.alive || game.won) {
             snakeRunning = false
+            buzz(160)
             if (game.won) {
                 setStatus("Snake complete — board filled. Score ${game.score}.", KIND_SUCCESS)
             } else {
@@ -2871,20 +3032,31 @@ class MainActivity : Activity() {
 
     private fun updateSnakeUi() {
         val game = snakeGame
-        snakePlayButton?.text = when {
+        val label = when {
             game == null -> "Start"
             snakeRunning -> "Pause"
             !game.alive || game.won -> "Play again"
             snakeFramesSent > 0 -> "Resume"
             else -> "Start"
         }
+        snakePlayButtons.forEach { it.text = label }
         val fps = if (snakeLastMs > 0) 1000.0 / snakeLastMs else 0.0
-        snakeStatusView?.text = when {
+        val status = when {
             game == null -> ""
             !game.alive -> "Game over · Score ${game.score} · ${snakeFramesSent} frames sent"
             game.won -> "Board filled · Score ${game.score}"
             else -> "Score ${game.score} · ${String.format(Locale.US, "%.1f", fps)} fps · " +
                 "${snakeLastCommands} cmd · ${snakeLastMs} ms" + if (snakeRunning) "" else " · paused"
+        }
+        snakeStatusViews.forEach { it.text = status }
+    }
+
+    /** Short haptic tick for gamepad/joystick feedback; silently does nothing without a vibrator. */
+    private fun buzz(ms: Long) {
+        try {
+            val vibrator = getSystemService(Vibrator::class.java) ?: return
+            vibrator.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
+        } catch (_: Exception) {
         }
     }
 
@@ -5870,6 +6042,7 @@ class MainActivity : Activity() {
         private const val SCREEN_RHYTHM = "tab_rhythm"
         private const val SCREEN_GAMES = "tab_games"
         private const val SCREEN_SNAKE = "sub_snake"
+        private const val SCREEN_SNAKE_PAD = "sub_snake_pad"
         private const val SCREEN_SETTINGS = "tab_settings"
 
         /** Tabs by stable id (label, icon name); the id is also the saved-tab key, so inserting a tab never shifts saved positions. */

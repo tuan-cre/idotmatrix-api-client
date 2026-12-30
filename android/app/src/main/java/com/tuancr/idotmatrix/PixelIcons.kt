@@ -237,6 +237,7 @@ object PixelIcons {
                 c.line(s, 18f, 6f, 6f, 18f)
             }
             "chevron_down" -> c.poly(s, 6f, 9f, 12f, 15f, 18f, 9f)
+            "chevron_up" -> c.poly(s, 6f, 18f, 12f, 9f, 18f, 18f)
             "chevron_right" -> c.poly(s, 9f, 6f, 15f, 12f, 9f, 18f)
             "chevron_left" -> c.poly(s, 15f, 6f, 9f, 12f, 15f, 18f)
             "sun" -> {
