@@ -321,6 +321,19 @@ class MainActivity : Activity() {
         override fun run() = tetrisTick()
     }
 
+    // ---- universal gamepad (one pad screen for every live game) ----
+    /** Which game screen [SCREEN_GAME_PAD] currently controls. */
+    private var gamePadTarget: String = SCREEN_SNAKE
+    private var padStatusView: TextView? = null
+    private var padPlayButton: PixelButton? = null
+    private var padDropButton: PixelButton? = null
+    private var padHintView: TextView? = null
+    private var padRepeatDir: SnakeGame.Direction? = null
+    private var padRepeatSteps: Int = 1
+    private val padRepeatRunnable = object : Runnable {
+        override fun run() = padRepeatTick()
+    }
+
     // ---- rhythm / player / mic ----
     private var playerTitleView: TextView? = null
     private var musicCountLabel: TextView? = null
@@ -1088,21 +1101,24 @@ class MainActivity : Activity() {
 
     private fun onScreenShown(id: String) {
         // The gamepad screen may be rotated sideways; everywhere else stays portrait (the manifest lock).
-        requestedOrientation = if (id == SCREEN_SNAKE_PAD) {
+        requestedOrientation = if (id == SCREEN_GAME_PAD) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR
         } else {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
         // Leaving a game screen stops its loop (and puts the clock back on the panel).
-        if (id != SCREEN_SNAKE && id != SCREEN_SNAKE_PAD) stopSnakeOnLeave()
-        if (id != SCREEN_PONG) stopPongOnLeave()
-        if (id != SCREEN_TETRIS) stopTetrisOnLeave()
+        // The gamepad is an extension of its target game's screen, so it never stops that game.
+        if (id != SCREEN_SNAKE && !(id == SCREEN_GAME_PAD && gamePadTarget == SCREEN_SNAKE)) stopSnakeOnLeave()
+        if (id != SCREEN_PONG && !(id == SCREEN_GAME_PAD && gamePadTarget == SCREEN_PONG)) stopPongOnLeave()
+        if (id != SCREEN_TETRIS && !(id == SCREEN_GAME_PAD && gamePadTarget == SCREEN_TETRIS)) stopTetrisOnLeave()
+        if (id != SCREEN_GAME_PAD) stopPadRepeat()
         when (id) {
             SCREEN_MODEL -> onModelSubtabShown()
             SCREEN_RHYTHM -> ensureMusicAccess()
-            SCREEN_SNAKE, SCREEN_SNAKE_PAD -> updateSnakeUi()
+            SCREEN_SNAKE -> updateSnakeUi()
             SCREEN_PONG -> updatePongUi()
             SCREEN_TETRIS -> updateTetrisUi()
+            SCREEN_GAME_PAD -> updateGamePadUi()
             SCREEN_GRAFFITI -> ensureDrawingSize()
             SCREEN_ALARMS -> alarmSourceLabel?.text = alarmSourceText()
             SCREEN_MAINTENANCE -> {
@@ -1123,7 +1139,7 @@ class MainActivity : Activity() {
         SCREEN_RHYTHM -> "Rhythm"
         SCREEN_GAMES -> "Games"
         SCREEN_SNAKE -> "Snake"
-        SCREEN_SNAKE_PAD -> "Snake — Gamepad"
+        SCREEN_GAME_PAD -> gamePadTitle()
         SCREEN_PONG -> "Pong"
         SCREEN_TETRIS -> "Tetris"
         SCREEN_SETTINGS -> "Settings"
@@ -1599,7 +1615,7 @@ class MainActivity : Activity() {
                 else -> "OFFLINE"
             }
             pillTextView?.setTextColor(dotColor)
-            listOfNotNull(homePreview, picPreview, gifPreview, snakePreview).forEach { it.setConnected(connected) }
+            listOfNotNull(homePreview, picPreview, gifPreview, snakePreview, pongPreview, tetrisPreview).forEach { it.setConnected(connected) }
             val scanLabel = if (scanning) "Stop scan" else "Scan for displays"
             homeScanButton?.text = scanLabel
             // Scanning while connected is pointless and made the button/state contradictory.
@@ -1987,7 +2003,7 @@ class MainActivity : Activity() {
         SCREEN_RHYTHM -> buildRhythm()
         SCREEN_GAMES -> buildGames()
         SCREEN_SNAKE -> buildSnake()
-        SCREEN_SNAKE_PAD -> buildSnakePad()
+        SCREEN_GAME_PAD -> buildGamePad()
         SCREEN_PONG -> buildPong()
         SCREEN_TETRIS -> buildTetris()
         SCREEN_SETTINGS -> buildSettings()
@@ -2750,7 +2766,7 @@ class MainActivity : Activity() {
         snakePlayButtons.add(play)
         buttonRow.addView(play)
         stackedButton(buttonRow, this, "Restart", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { restartSnake() }
-        stackedButton(buttonRow, this, "Gamepad", weight = 1f) { openScreen(SCREEN_SNAKE_PAD) }
+        stackedButton(buttonRow, this, "Gamepad", weight = 1f) { openGamePad(SCREEN_SNAKE) }
 
         val upRow = horizontalRow(this, 10)
         page.addView(upRow)
@@ -2773,12 +2789,13 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Eyes-free gamepad screen: no preview, a thumb joystick at the bottom left and the
-     * action buttons at the right, so the player watches the panel. The layout is purely
+     * Universal eyes-free gamepad screen for every live game (see [gamePadTarget]):
+     * no preview, a thumb joystick at the bottom left and the action buttons at the
+     * right, so the player watches the panel. The layout is purely
      * fixed-size plus weights, so rotating the phone sideways (allowed here, see
      * [onScreenShown]) simply reflows it — joystick left, buttons right.
      */
-    private fun buildSnakePad(): View {
+    private fun buildGamePad(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = PixelTheme.dp(this@MainActivity, 16)
@@ -2795,9 +2812,9 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        snakeStatusViews.add(status)
+        padStatusView = status
         topRow.addView(status)
-        topRow.addView(pixelIconButton(this, "refresh", "Restart", sizeDp = 44) { restartSnake() })
+        topRow.addView(pixelIconButton(this, "refresh", "Restart", sizeDp = 44) { gamePadRestart() })
 
         // Empty middle: the player's eyes are on the panel, not the phone.
         root.addView(View(this), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -2863,9 +2880,12 @@ class MainActivity : Activity() {
                             }
                             if (dir != lastDir) {
                                 lastDir = dir
-                                snakeQueue(dir)
+                                gamePadDirectionChanged(dir)
                                 buzz(12)
                             }
+                            gamePadStickHeld(dir, dy)
+                        } else {
+                            gamePadStickReleased()
                         }
                         true
                     }
@@ -2873,6 +2893,7 @@ class MainActivity : Activity() {
                         knob.translationX = 0f
                         knob.translationY = 0f
                         lastDir = null
+                        gamePadStickReleased()
                         v.performClick()
                         true
                     }
@@ -2890,30 +2911,179 @@ class MainActivity : Activity() {
             }
         }
         controls.addView(actions)
-        val play = pixelButton(this, "Start", fill = PixelTheme.GREEN_DARK) { toggleSnake() }.apply {
+        val play = pixelButton(this, "Start", fill = PixelTheme.GREEN_DARK) { gamePadToggle() }.apply {
             minimumHeight = PixelTheme.dp(this@MainActivity, 56)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        snakePlayButtons.add(play)
+        padPlayButton = play
         actions.addView(play)
-        val restart = pixelButton(this, "Restart", fill = PixelTheme.BTN_SECONDARY) { restartSnake() }.apply {
+        val restart = pixelButton(this, "Restart", fill = PixelTheme.BTN_SECONDARY) { gamePadRestart() }.apply {
             minimumHeight = PixelTheme.dp(this@MainActivity, 56)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 12) }
         }
         actions.addView(restart)
-        actions.addView(pixelText(this, "Drag the stick · eyes on the panel", 11.5f, PixelTheme.TEXT_MUTED).apply {
+        // Tetris-only: the stick soft-drops, this button locks the piece (hidden for other games).
+        val drop = pixelButton(this, "Drop", fill = PixelTheme.BTN_SECONDARY) { tetrisHardDrop() }.apply {
+            minimumHeight = PixelTheme.dp(this@MainActivity, 56)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 12) }
+            visibility = View.GONE
+        }
+        padDropButton = drop
+        actions.addView(drop)
+        val hint = pixelText(this, "Drag the stick · eyes on the panel", 11.5f, PixelTheme.TEXT_MUTED).apply {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 10) }
-        })
+        }
+        padHintView = hint
+        actions.addView(hint)
 
-        updateSnakeUi()
+        updateGamePadUi()
         return root
+    }
+
+    /** Opens the universal gamepad controlling [target] (a game screen id). */
+    private fun openGamePad(target: String) {
+        stopPadRepeat()
+        gamePadTarget = target
+        openScreen(SCREEN_GAME_PAD)
+    }
+
+    private fun gamePadTitle(): String = when (gamePadTarget) {
+        SCREEN_PONG -> "Pong — Gamepad"
+        SCREEN_TETRIS -> "Tetris — Gamepad"
+        else -> "Snake — Gamepad"
+    }
+
+    /** Stick direction *changes* (edge-triggered): steering for Snake, discrete moves for Tetris. */
+    private fun gamePadDirectionChanged(dir: SnakeGame.Direction) {
+        when (gamePadTarget) {
+            SCREEN_PONG -> Unit // the paddle is continuous, handled in gamePadStickHeld
+            SCREEN_TETRIS -> when (dir) {
+                SnakeGame.Direction.LEFT -> tetrisMove(-1)
+                SnakeGame.Direction.RIGHT -> tetrisMove(1)
+                SnakeGame.Direction.DOWN -> tetrisSoftDrop()
+                SnakeGame.Direction.UP -> tetrisRotate()
+            }
+            else -> snakeQueue(dir)
+        }
+    }
+
+    /**
+     * Stick held beyond the dead zone, on every move event. Pong moves the
+     * paddle proportionally to vertical travel; both Pong and Tetris then
+     * keep repeating while the stick stays held ([startPadRepeat]), so a
+     * stationary held finger still moves — touch-move events alone would
+     * stall the moment the finger stops. Snake needs neither (its queued
+     * direction latches until the next change).
+     */
+    private fun gamePadStickHeld(dir: SnakeGame.Direction, dy: Float) {
+        when (gamePadTarget) {
+            SCREEN_PONG -> {
+                if (dir == SnakeGame.Direction.UP || dir == SnakeGame.Direction.DOWN) {
+                    val stepPx = PixelTheme.dp(this, 10).toFloat()
+                    val steps = if (stepPx > 0f) maxOf(1, (Math.abs(dy) / stepPx).toInt()) else 1
+                    pongMovePlayer(if (dy > 0) steps else -steps)
+                    startPadRepeat(dir, steps)
+                } else {
+                    stopPadRepeat()
+                }
+            }
+            SCREEN_TETRIS -> {
+                if (dir == SnakeGame.Direction.LEFT || dir == SnakeGame.Direction.RIGHT || dir == SnakeGame.Direction.DOWN) {
+                    startPadRepeat(dir, 1)
+                } else {
+                    stopPadRepeat()
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun gamePadStickReleased() = stopPadRepeat()
+
+    private fun startPadRepeat(dir: SnakeGame.Direction, steps: Int) {
+        if (padRepeatDir == dir) {
+            padRepeatSteps = steps
+            return
+        }
+        stopPadRepeat()
+        padRepeatDir = dir
+        padRepeatSteps = steps
+        mainHandler.postDelayed(padRepeatRunnable, padRepeatDelayMs())
+    }
+
+    private fun stopPadRepeat() {
+        padRepeatDir = null
+        mainHandler.removeCallbacks(padRepeatRunnable)
+    }
+
+    private fun padRepeatDelayMs(): Long = if (gamePadTarget == SCREEN_PONG) 90L else 160L
+
+    private fun padRepeatTick() {
+        val dir = padRepeatDir ?: return
+        when (gamePadTarget) {
+            SCREEN_PONG -> when (dir) {
+                SnakeGame.Direction.UP -> pongMovePlayer(-padRepeatSteps)
+                SnakeGame.Direction.DOWN -> pongMovePlayer(padRepeatSteps)
+                else -> Unit
+            }
+            SCREEN_TETRIS -> when (dir) {
+                SnakeGame.Direction.LEFT -> tetrisMove(-1)
+                SnakeGame.Direction.RIGHT -> tetrisMove(1)
+                SnakeGame.Direction.DOWN -> tetrisSoftDrop()
+                else -> Unit
+            }
+            else -> Unit
+        }
+        if (padRepeatDir == dir) mainHandler.postDelayed(padRepeatRunnable, padRepeatDelayMs())
+    }
+
+    private fun gamePadToggle() {
+        when (gamePadTarget) {
+            SCREEN_PONG -> togglePong()
+            SCREEN_TETRIS -> toggleTetris()
+            else -> toggleSnake()
+        }
+    }
+
+    private fun gamePadRestart() {
+        when (gamePadTarget) {
+            SCREEN_PONG -> restartPong()
+            SCREEN_TETRIS -> restartTetris()
+            else -> restartSnake()
+        }
+    }
+
+    /** Refreshes the pad from its target game: status/label via that game's update, Drop button for Tetris only. */
+    private fun updateGamePadUi() {
+        when (gamePadTarget) {
+            SCREEN_PONG -> updatePongUi()
+            SCREEN_TETRIS -> updateTetrisUi()
+            else -> updateSnakeUi()
+        }
+        padDropButton?.visibility = if (gamePadTarget == SCREEN_TETRIS) View.VISIBLE else View.GONE
+        padHintView?.text = when (gamePadTarget) {
+            SCREEN_TETRIS -> "Stick: move · rotate · soft-drop — Drop locks"
+            SCREEN_PONG -> "Drag the stick up/down · eyes on the panel"
+            else -> "Drag the stick · eyes on the panel"
+        }
+    }
+
+    /** The pad mirrors its target game's status text (set from each game's update function). */
+    private fun setPadStatus(status: String, screen: String) {
+        if (gamePadTarget == screen) padStatusView?.text = status
+    }
+
+    private fun setPadPlayLabel(label: String, screen: String) {
+        if (gamePadTarget == screen) padPlayButton?.text = label
     }
 
     /** Game frames follow the same balancing as pictures/drawing: raw game colours through the correction, pure black stays black (erase). */
@@ -3100,6 +3270,7 @@ class MainActivity : Activity() {
             else -> "Start"
         }
         snakePlayButtons.forEach { it.text = label }
+        setPadPlayLabel(label, SCREEN_SNAKE)
         val fps = if (snakeLastMs > 0) 1000.0 / snakeLastMs else 0.0
         val status = when {
             game == null -> ""
@@ -3109,6 +3280,7 @@ class MainActivity : Activity() {
                 "${snakeLastCommands} cmd · ${snakeLastMs} ms" + if (snakeRunning) "" else " · paused"
         }
         snakeStatusViews.forEach { it.text = status }
+        setPadStatus(status, SCREEN_SNAKE)
     }
 
     private fun buildPong(): View {
@@ -3134,9 +3306,9 @@ class MainActivity : Activity() {
                         if (v.height > 0) {
                             val rows = (event.y - lastY) * panelHeight / v.height + carry
                             val step = rows.toInt()
+                            carry = rows - step
                             if (step != 0) {
                                 pongMovePlayer(step)
-                                carry = rows - step
                             }
                         }
                         lastY = event.y
@@ -3165,6 +3337,7 @@ class MainActivity : Activity() {
         pongPlayButtons.add(play)
         buttonRow.addView(play)
         stackedButton(buttonRow, this, "Restart", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { restartPong() }
+        stackedButton(buttonRow, this, "Gamepad", weight = 1f) { openGamePad(SCREEN_PONG) }
 
         // Hold-to-move paddle buttons: one step on press, then repeat while held.
         fun paddleButton(row: LinearLayout, label: String, dy: Int) {
@@ -3198,7 +3371,7 @@ class MainActivity : Activity() {
         paddleButton(paddleRow, "Up", -1)
         paddleButton(paddleRow, "Down", 1)
 
-        page.addView(pixelBody(this, "Drag the preview or hold Up/Down to move the cyan paddle (left). First to 7 wins. Leaving stops the game and puts the clock back on the panel.", 12f).apply {
+        page.addView(pixelBody(this, "Drag the preview or hold Up/Down to move the cyan paddle (left). First to 7 wins. The Gamepad button is the eyes-free stick — drag it up/down while you watch the panel. Leaving stops the game and puts the clock back on the panel.", 12f).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 12) }
@@ -3371,6 +3544,7 @@ class MainActivity : Activity() {
             else -> "Start"
         }
         pongPlayButtons.forEach { it.text = label }
+        setPadPlayLabel(label, SCREEN_PONG)
         val fps = if (pongLastMs > 0) 1000.0 / pongLastMs else 0.0
         val status = when {
             game == null -> ""
@@ -3379,6 +3553,7 @@ class MainActivity : Activity() {
                 "${pongLastCommands} cmd · ${pongLastMs} ms" + if (pongRunning) "" else " · paused"
         }
         pongStatusViews.forEach { it.text = status }
+        setPadStatus(status, SCREEN_PONG)
     }
 
     private fun buildTetris(): View {
@@ -3432,18 +3607,49 @@ class MainActivity : Activity() {
         tetrisPlayButtons.add(play)
         buttonRow.addView(play)
         stackedButton(buttonRow, this, "Restart", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { restartTetris() }
+        stackedButton(buttonRow, this, "Gamepad", weight = 1f) { openGamePad(SCREEN_TETRIS) }
+
+        // Hold-to-repeat buttons (same pattern as Pong's paddle buttons): one
+        // step on press, a short delay, then repeat while held, so sliding a
+        // piece across or soft-dropping several cells is one hold, not many taps.
+        fun holdButton(row: LinearLayout, label: String, action: () -> Unit) {
+            val button = stackedButton(row, this, label, weight = 1f) { }
+            val repeat = object : Runnable {
+                override fun run() {
+                    action()
+                    mainHandler.postDelayed(this, 110)
+                }
+            }
+            button.setOnTouchListener { v, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.isPressed = true
+                        action()
+                        mainHandler.postDelayed(repeat, 320)
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        mainHandler.removeCallbacks(repeat)
+                        v.isPressed = false
+                        v.performClick()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
 
         val moveRow = horizontalRow(this, 6)
         page.addView(moveRow)
-        stackedButton(moveRow, this, "Left", weight = 1f) { tetrisMove(-1) }
+        holdButton(moveRow, "Left") { tetrisMove(-1) }
         stackedButton(moveRow, this, "Rotate", weight = 1f) { tetrisRotate() }
-        stackedButton(moveRow, this, "Right", weight = 1f) { tetrisMove(1) }
+        holdButton(moveRow, "Right") { tetrisMove(1) }
         val dropRow = horizontalRow(this, 6)
         page.addView(dropRow)
-        stackedButton(dropRow, this, "Down", weight = 1f) { tetrisSoftDrop() }
+        holdButton(dropRow, "Down") { tetrisSoftDrop() }
         stackedButton(dropRow, this, "Drop", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { tetrisHardDrop() }
 
-        page.addView(pixelBody(this, "Buttons or swipes on the preview: sideways moves, swipe down (or Down) drops one cell, tap/swipe up rotates, Drop locks the piece. The grey piece is where it will land. Leaving stops the game and puts the clock back on the panel.", 12f).apply {
+        page.addView(pixelBody(this, "Buttons or swipes on the preview: sideways moves, swipe down (or Down) drops one cell, tap/swipe up rotates, Drop locks the piece. The grey piece is where it will land. The Gamepad button is the eyes-free stick (move, rotate, soft-drop, plus a Drop button). Leaving stops the game and puts the clock back on the panel.", 12f).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 12) }
@@ -3632,6 +3838,7 @@ class MainActivity : Activity() {
             else -> "Start"
         }
         tetrisPlayButtons.forEach { it.text = label }
+        setPadPlayLabel(label, SCREEN_TETRIS)
         val fps = if (tetrisLastMs > 0) 1000.0 / tetrisLastMs else 0.0
         val status = when {
             game == null -> ""
@@ -3641,6 +3848,7 @@ class MainActivity : Activity() {
                 if (tetrisRunning) "" else " · paused"
         }
         tetrisStatusViews.forEach { it.text = status }
+        setPadStatus(status, SCREEN_TETRIS)
     }
 
     /** Short haptic tick for gamepad/joystick feedback; silently does nothing without a vibrator. */
@@ -6639,7 +6847,7 @@ class MainActivity : Activity() {
         private const val SCREEN_RHYTHM = "tab_rhythm"
         private const val SCREEN_GAMES = "tab_games"
         private const val SCREEN_SNAKE = "sub_snake"
-        private const val SCREEN_SNAKE_PAD = "sub_snake_pad"
+        private const val SCREEN_GAME_PAD = "sub_game_pad"
         private const val SCREEN_PONG = "sub_pong"
         private const val SCREEN_TETRIS = "sub_tetris"
         private const val SCREEN_SETTINGS = "tab_settings"
