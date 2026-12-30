@@ -99,4 +99,84 @@ class GifCodecTest {
         assertEquals(20, GifEncoder.normalizeDelayMs(15))
         assertEquals(70, GifEncoder.normalizeDelayMs(70))
     }
+
+    @Test
+    fun deltaFramesDecodeToTheSamePixels() {
+        // Frame 1: red top-left quadrant, frame 2: adds green bottom-right, frame 3: removes red
+        val width = 32
+        val height = 32
+        val red = 0x00FF0000
+        val green = 0x0000FF00
+        val black = 0x00000000
+        fun frame(blocks: List<Pair<Int, Int>>): IntArray {
+            val px = IntArray(width * height) { black }
+            for ((x, y) in blocks) px[y * width + x] = red
+            return px
+        }
+        val f1 = frame(listOf(0 to 0, 1 to 0, 0 to 1, 1 to 1))
+        val f2 = IntArray(width * height) { black }
+        for (y in 16 until 32) for (x in 16 until 32) f2[y * width + x] = green
+        val f3 = IntArray(width * height) { black } // all gone
+
+        val data = GifEncoder.encodePixels(listOf(f1, f2, f3), width, height, listOf(50, 100, 200))
+        val decoded = decode(data)
+
+        assertEquals(3, decoded.frames.size)
+        assertArrayEquals(f1, decoded.frames[0])
+        assertArrayEquals(f2, decoded.frames[1])
+        assertArrayEquals(f3, decoded.frames[2])
+        assertEquals(listOf(50, 100, 200), decoded.delays)
+    }
+
+    @Test
+    fun preserveDelaysKeepsOriginalDelayValues() {
+        // GIF delays are 10 ms steps; use multiples of 10 so preservation is exact.
+        val frame = IntArray(32 * 32) { 0x00FF0000 }
+        val prepared = GifEncoder.prepare(listOf(frame, frame), 32, 32)
+
+        // normal mode normalizes (<=10 ms -> 100 ms)
+        val normal = prepared.assemble(listOf(0, 1), listOf(0, 30))
+        val normalDecoded = decode(normal)
+        assertEquals(listOf(100, 30), normalDecoded.delays)
+
+        // preserve mode keeps as-is (in centiseconds)
+        val preserved = prepared.assemble(listOf(0, 1), listOf(0, 30), preserveDelays = true)
+        val preservedDecoded = decode(preserved)
+        assertEquals(listOf(0, 30), preservedDecoded.delays)
+    }
+
+    @Test
+    fun unchangedFrameStillConsumesItsDelay() {
+        // Frame 1 draws red, frame 2 is identical: decode should show red for both frame durations.
+        val frame = IntArray(32 * 32) { 0x00FF0000 }
+        val data = GifEncoder.encodePixels(listOf(frame, frame), 32, 32, listOf(100, 200))
+        val decoded = decode(data)
+        assertEquals(2, decoded.frames.size)
+        assertArrayEquals(frame, decoded.frames[0])
+        assertArrayEquals(frame, decoded.frames[1])
+        assertEquals(listOf(100, 200), decoded.delays)
+    }
+
+    @Test
+    fun prepareAndAssembleReassemblesSubsets() {
+        val width = 32
+        val height = 32
+        val black = IntArray(width * height) { 0 }
+        val redPixel = IntArray(width * height) { 0 }.also { it[5 * width + 5] = 0x00FF0000 }
+        val greenPixel = IntArray(width * height) { 0 }.also { it[10 * width + 10] = 0x0000FF00 }
+
+        val frames = listOf(black, redPixel, greenPixel)
+        val durations = listOf(50, 100, 150)
+
+        val prepared = GifEncoder.prepare(frames, width, height)
+
+        // Keep frames 0 and 2, dropping frame 1 and summing its delay into frame 2.
+        val data = prepared.assemble(listOf(0, 2), listOf(50, 250))
+        val decoded = decode(data)
+
+        assertEquals(2, decoded.frames.size)
+        assertArrayEquals(black, decoded.frames[0])
+        assertArrayEquals(greenPixel, decoded.frames[1])
+    }
+
 }
