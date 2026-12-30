@@ -130,7 +130,12 @@ class MainActivity : Activity() {
     private val hotbarIcons = mutableListOf<PixelIconView>()
 
     // ---- navigation ----
-    private var currentTab = 0
+    private var currentTab = TAB_HOME
+    private var modelSubtab = MODEL_SUBTAB_LOCAL
+    private var modelLocalChip: PixelChip? = null
+    private var modelCloudChip: PixelChip? = null
+    private var modelLocalView: View? = null
+    private var modelCloudView: View? = null
     private val screenStack = mutableListOf<String>()
     private val screensBuilt = mutableMapOf<String, View>()
 
@@ -488,8 +493,12 @@ class MainActivity : Activity() {
         ble.listener = bleListener
 
         buildShell()
-        val startTab = prefs.getInt("last_tab", 0).coerceIn(0, TAB_DEFS.size - 1)
-        showTab(startTab)
+        modelSubtab = if (prefs.getString("model_subtab", MODEL_SUBTAB_LOCAL) == MODEL_SUBTAB_CLOUD) {
+            MODEL_SUBTAB_CLOUD
+        } else {
+            MODEL_SUBTAB_LOCAL
+        }
+        showTab(initialTabId())
         refreshConnectionUi()
         mainHandler.postDelayed({
             if (!updateAutoChecked) {
@@ -560,7 +569,7 @@ class MainActivity : Activity() {
             setPadding(pp, PixelTheme.dp(this@MainActivity, 6), pp, PixelTheme.dp(this@MainActivity, 6))
             isClickable = true
             contentDescription = "Connection status — tap to open connection"
-            setOnClickListener { showTab(0) }
+            setOnClickListener { showTab(TAB_HOME) }
         }
         pillDotView = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -653,7 +662,7 @@ class MainActivity : Activity() {
                 isFocusable = true
                 contentDescription = def.second
                 background = hotbarSlotStateList()
-                setOnClickListener { showTab(index) }
+                setOnClickListener { showTab(def.first) }
             }
             val iconHolder = FrameLayout(this).apply {
                 layoutParams = LinearLayout.LayoutParams(
@@ -903,8 +912,8 @@ class MainActivity : Activity() {
             displayCurrent()
             return true
         }
-        if (currentTab != 0) {
-            showTab(0)
+        if (currentTab != TAB_HOME) {
+            showTab(TAB_HOME)
             return true
         }
         return false
@@ -912,15 +921,39 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ navigation
 
-    private fun tabScreenId(index: Int): String = "tab_$index"
+    private fun tabScreenId(tabId: String): String = "tab_$tabId"
 
-    private fun showTab(index: Int) {
-        currentTab = index
+    /** The saved tab as a stable id; migrates the numeric `last_tab` of versions up to 0.8.0 (0 Home, 1 Model, 2 Cloud, 3 Rhythm, 4 Settings). */
+    private fun initialTabId(): String {
+        prefs.getString("last_tab_id", null)?.let { saved ->
+            if (TAB_DEFS.any { it.first == saved }) return saved
+        }
+        return when (prefs.getInt("last_tab", 0)) {
+            1 -> TAB_MODEL
+            2 -> {
+                modelSubtab = MODEL_SUBTAB_CLOUD
+                prefs.edit().putString("model_subtab", MODEL_SUBTAB_CLOUD).apply()
+                TAB_MODEL
+            }
+            3 -> TAB_RHYTHM
+            4 -> TAB_SETTINGS
+            else -> TAB_HOME
+        }
+    }
+
+    private fun showTab(tabId: String) {
+        currentTab = tabId
         screenStack.clear()
-        screenStack.add(tabScreenId(index))
-        prefs.edit().putInt("last_tab", index).apply()
+        screenStack.add(tabScreenId(tabId))
+        prefs.edit().putString("last_tab_id", tabId).apply()
         hotbar.visibility = View.VISIBLE
         displayCurrent()
+    }
+
+    /** Opens the merged Model tab on the given subtab (used by the Home Cloud tile). */
+    private fun showModelTab(subtab: String) {
+        showTab(TAB_MODEL)
+        showModelSubtab(subtab)
     }
 
     private fun openScreen(id: String) {
@@ -931,7 +964,7 @@ class MainActivity : Activity() {
     }
 
     private fun displayCurrent() {
-        val id = screenStack.lastOrNull() ?: tabScreenId(0)
+        val id = screenStack.lastOrNull() ?: tabScreenId(TAB_HOME)
         val view = ensureScreen(id)
         screensBuilt.values.forEach { it.visibility = if (it === view) View.VISIBLE else View.GONE }
         headerTitleView?.text = screenTitle(id)
@@ -985,7 +1018,7 @@ class MainActivity : Activity() {
 
     private fun updateHotbar() {
         hotbarSlots.forEachIndexed { i, slot ->
-            val selected = i == currentTab && screenStack.size == 1
+            val selected = TAB_DEFS.getOrNull(i)?.first == currentTab && screenStack.size == 1
             slot.isSelected = selected
             hotbarLabels.getOrNull(i)?.setTextColor(if (selected) PixelTheme.ACCENT else PixelTheme.TEXT_MUTED)
             hotbarIcons.getOrNull(i)?.tint = if (selected) PixelTheme.ACCENT else PixelTheme.TEXT_MUTED
@@ -994,12 +1027,8 @@ class MainActivity : Activity() {
 
     private fun onScreenShown(id: String) {
         when (id) {
-            SCREEN_CLOUD -> if (!cloudAutoTried && cloudItems.isEmpty() && !cloudFetching) {
-                cloudAutoTried = true
-                fetchCloudPage(1)
-            }
-            "tab_3" -> ensureMusicAccess()
-            SCREEN_MODEL -> refreshLibrary()
+            SCREEN_MODEL -> onModelSubtabShown()
+            SCREEN_RHYTHM -> ensureMusicAccess()
             SCREEN_GRAFFITI -> ensureDrawingSize()
             SCREEN_ALARMS -> alarmSourceLabel?.text = alarmSourceText()
             SCREEN_MAINTENANCE -> {
@@ -1015,11 +1044,10 @@ class MainActivity : Activity() {
     }
 
     private fun screenTitle(id: String): String = when (id) {
-        "tab_0" -> "iDotMatrix Studio"
-        "tab_1" -> "My Material"
-        "tab_2" -> "Cloud Gallery"
-        "tab_3" -> "Rhythm"
-        "tab_4" -> "Settings"
+        SCREEN_HOME -> "iDotMatrix Studio"
+        SCREEN_MODEL -> if (modelSubtab == MODEL_SUBTAB_CLOUD) "Cloud Gallery" else "My Material"
+        SCREEN_RHYTHM -> "Rhythm"
+        SCREEN_SETTINGS -> "Settings"
         SCREEN_PICTURE -> "Picture"
         SCREEN_GIF -> "Animation"
         SCREEN_TEXT -> "Text"
@@ -1875,11 +1903,10 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ screen builders
 
     private fun buildScreen(id: String): View = when (id) {
-        "tab_0" -> buildHome()
-        "tab_1" -> buildModel()
-        "tab_2" -> buildCloud()
-        "tab_3" -> buildRhythm()
-        "tab_4" -> buildSettings()
+        SCREEN_HOME -> buildHome()
+        SCREEN_MODEL -> buildModel()
+        SCREEN_RHYTHM -> buildRhythm()
+        SCREEN_SETTINGS -> buildSettings()
         SCREEN_PICTURE -> buildPictureEditor()
         SCREEN_GIF -> buildGifEditor()
         SCREEN_TEXT -> buildTextEditor()
@@ -2124,7 +2151,7 @@ class MainActivity : Activity() {
             listOf(
                 Triple("palette", "Color & FX") { openScreen(SCREEN_COLOR_TOOLS) },
                 Triple("box", "Slots") { openScreen(SCREEN_SLOTS) },
-                Triple("cloud", "Cloud") { showTab(2) },
+                Triple("cloud", "Cloud") { showModelTab(MODEL_SUBTAB_CLOUD) },
             ),
         )
         for ((rowIndex, rowTiles) in tiles.withIndex()) {
@@ -2230,9 +2257,126 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---- Model / My Material ----
+    // ---- Model (merged: Local library + Cloud Gallery subtabs) ----
 
+    /** The Model tab: a Local | Cloud segmented row over the two files-in-a-grid screens, kept built and shown/hidden like every screen. */
     private fun buildModel(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        val subtabRow = horizontalRow(this, 4).apply {
+            val p = PixelTheme.dp(this@MainActivity, 12)
+            setPadding(p, 0, p, 0)
+        }
+        val localChip = PixelChip(this, "Local") { showModelSubtab(MODEL_SUBTAB_LOCAL) }
+        val cloudChip = PixelChip(this, "Cloud") { showModelSubtab(MODEL_SUBTAB_CLOUD) }
+        modelLocalChip = localChip
+        modelCloudChip = cloudChip
+        subtabRow.addView(localChip)
+        subtabRow.addView(cloudChip)
+        root.addView(subtabRow)
+
+        val content = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 2) }
+        }
+        val localView = buildLibrary()
+        val cloudView = buildCloud()
+        modelLocalView = localView
+        modelCloudView = cloudView
+        content.addView(localView)
+        content.addView(cloudView)
+        root.addView(content)
+        applyModelSubtab()
+        return root
+    }
+
+    private fun applyModelSubtab() {
+        val cloud = modelSubtab == MODEL_SUBTAB_CLOUD
+        modelLocalChip?.setChipSelected(!cloud)
+        modelCloudChip?.setChipSelected(cloud)
+        modelLocalView?.visibility = if (cloud) View.GONE else View.VISIBLE
+        modelCloudView?.visibility = if (cloud) View.VISIBLE else View.GONE
+        if (currentTab == TAB_MODEL && screenStack.size == 1) {
+            headerTitleView?.text = screenTitle(SCREEN_MODEL)
+        }
+    }
+
+    private fun showModelSubtab(subtab: String) {
+        modelSubtab = if (subtab == MODEL_SUBTAB_CLOUD) MODEL_SUBTAB_CLOUD else MODEL_SUBTAB_LOCAL
+        prefs.edit().putString("model_subtab", modelSubtab).apply()
+        applyModelSubtab()
+        if (currentTab == TAB_MODEL && screenStack.size == 1) onModelSubtabShown()
+    }
+
+    /** Runs when the Model tab (or its Cloud subtab) becomes visible: refresh the library, or fetch the first cloud page once. */
+    private fun onModelSubtabShown() {
+        if (modelSubtab == MODEL_SUBTAB_CLOUD) {
+            if (!cloudAutoTried && cloudItems.isEmpty() && !cloudFetching) {
+                cloudAutoTried = true
+                fetchCloudPage(1)
+            }
+        } else {
+            refreshLibrary()
+        }
+    }
+
+    /** Horizontally scrollable chip row: chips keep their natural width instead of squeezing into equal slots. */
+    private fun chipScrollRow(): Pair<HorizontalScrollView, LinearLayout> {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val scroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            addView(row)
+        }
+        return scroll to row
+    }
+
+    /** PixelChip fills its row by default; in a scrollable row it should take its natural width. */
+    private fun naturalChip(chip: PixelChip): PixelChip {
+        chip.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            val m = PixelTheme.dp(this@MainActivity, 2)
+            leftMargin = m
+            rightMargin = m
+            topMargin = m
+        }
+        return chip
+    }
+
+    /** Borderless icon tap target for floating bars (no bevel box of its own). */
+    private fun nakedIconButton(icon: String, desc: String, sizeDp: Int, onClick: () -> Unit): FrameLayout {
+        val s = PixelTheme.dp(this, sizeDp)
+        return FrameLayout(this).apply {
+            layoutParams = ViewGroup.LayoutParams(s, s)
+            contentDescription = desc
+            isClickable = true
+            isFocusable = true
+            addView(PixelIconView(this@MainActivity).apply {
+                this.icon = icon
+                tint = PixelTheme.ACCENT
+                val inner = PixelTheme.dp(this@MainActivity, sizeDp * 2 / 3)
+                layoutParams = FrameLayout.LayoutParams(inner, inner, Gravity.CENTER)
+            })
+            setOnClickListener { onClick() }
+        }
+    }
+
+    // ---- Model / Local (My Material) ----
+
+    private fun buildLibrary(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = PixelTheme.dp(this@MainActivity, 12)
@@ -2241,12 +2385,12 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        val chipRow = horizontalRow(this, 0)
-        root.addView(chipRow)
+        val (chipScroll, chipRow) = chipScrollRow()
+        root.addView(chipScroll)
         val filters = listOf("ALL" to "All", "PICTURE" to "Pics", "GIF" to "GIFs", "DRAWING" to "Draw", "AUDIO" to "Audio")
         libraryChips.clear()
         for ((key, label) in filters) {
-            val chip = PixelChip(this, label) { }
+            val chip = naturalChip(PixelChip(this, label) { })
             chip.setOnClickListener {
                 libraryFilter = key
                 refreshLibraryChips()
@@ -2257,15 +2401,10 @@ class MainActivity : Activity() {
         }
         refreshLibraryChips()
 
-        val importRow = horizontalRow(this, 6)
-        root.addView(importRow)
-        stackedButton(importRow, this, "Add picture", fill = PixelTheme.GREEN_DARK, weight = 1f) { launchImagePicker() }
-        stackedButton(importRow, this, "Add GIF", fill = PixelTheme.GREEN_DARK, weight = 1f) { launchGifPicker() }
-
         val listBox = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
         }
         libraryAdapter = LibraryAdapter()
         libraryGrid = GridView(this).apply {
@@ -2275,6 +2414,9 @@ class MainActivity : Activity() {
             stretchMode = GridView.STRETCH_COLUMN_WIDTH
             selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
             adapter = libraryAdapter
+            // Room at the bottom so the last row scrolls clear of the + button.
+            clipToPadding = false
+            setPadding(0, 0, 0, PixelTheme.dp(this@MainActivity, 72))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
@@ -2283,13 +2425,50 @@ class MainActivity : Activity() {
             }
         }
         listBox.addView(libraryGrid)
-        libraryEmptyText = pixelText(this, "Nothing here yet — add a picture or GIF, or save one from Cloud.", 12.5f, PixelTheme.TEXT_DIM).apply {
+        libraryEmptyText = pixelText(this, "Nothing here yet — tap + to add a picture or GIF, or save one from Cloud.", 12.5f, PixelTheme.TEXT_DIM).apply {
             gravity = Gravity.CENTER
+            isClickable = true
+            setOnClickListener { showModelSubtab(MODEL_SUBTAB_CLOUD) }
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
             )
         }
         listBox.addView(libraryEmptyText)
+
+        // One floating + button instead of a full-width import row: it offers both pickers.
+        val fabSize = PixelTheme.dp(this, 52)
+        val fab = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(PixelTheme.GREEN_DARK)
+            }
+            elevation = PixelTheme.dp(this@MainActivity, 6).toFloat()
+            contentDescription = "Add a picture or GIF"
+            isClickable = true
+            isFocusable = true
+            addView(PixelIconView(this@MainActivity).apply {
+                icon = "plus"
+                tint = Color.WHITE
+                layoutParams = FrameLayout.LayoutParams(
+                    PixelTheme.dp(this@MainActivity, 26), PixelTheme.dp(this@MainActivity, 26), Gravity.CENTER
+                )
+            })
+            setOnClickListener {
+                showActionSheet(
+                    "Add to My Material", null,
+                    listOf(
+                        ActionItem("Add picture") { launchImagePicker() },
+                        ActionItem("Add GIF") { launchGifPicker() },
+                    ),
+                )
+            }
+        }
+        listBox.addView(fab, FrameLayout.LayoutParams(
+            fabSize, fabSize, Gravity.BOTTOM or Gravity.END
+        ).apply {
+            val m = PixelTheme.dp(this@MainActivity, 14)
+            setMargins(0, 0, m, m)
+        })
         root.addView(listBox)
         applyLibraryFilter()
         return root
@@ -2311,46 +2490,28 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        val chipRow = horizontalRow(this, 0)
-        root.addView(chipRow)
+        val (chipScroll, chipRow) = chipScrollRow()
+        root.addView(chipScroll)
         cloudChips.clear()
         for ((index, category) in CloudGallery.CATEGORIES.withIndex()) {
-            val chip = PixelChip(this, category.second) {
+            val chip = naturalChip(PixelChip(this, category.second) {
                 cloudCategoryPos = index
                 refreshChips(cloudChips, cloudCategoryPos)
                 cloudPageNumber = 1
                 fetchCloudPage(1)
-            }
+            })
             cloudChips.add(chip)
             chipRow.addView(chip)
         }
         refreshChips(cloudChips, cloudCategoryPos)
 
-        val navRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        // Grid with a floating paging pill over its bottom edge instead of a separate button row.
+        val listBox = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 4) }
         }
-        navRow.addView(pixelIconButton(this, "chevron_left", "Previous page", sizeDp = 32) {
-            if (cloudPageNumber > 1) fetchCloudPage(cloudPageNumber - 1)
-        })
-        val refresh = pixelIconButton(this, "refresh", "Refresh cloud gallery", sizeDp = 32) {
-            fetchCloudPage(cloudPageNumber, reload = true)
-        }
-        navRow.addView(refresh, LinearLayout.LayoutParams(
-            PixelTheme.dp(this@MainActivity, 32), PixelTheme.dp(this@MainActivity, 32)
-        ).apply { leftMargin = PixelTheme.dp(this@MainActivity, 3) })
-        cloudPageLabel = pixelText(this, cloudPageText(), 11.5f, PixelTheme.TEXT_MUTED, bold = true).apply {
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        navRow.addView(cloudPageLabel)
-        navRow.addView(pixelIconButton(this, "chevron_right", "Next page", sizeDp = 32) {
-            if (cloudPageNumber < cloudTotalPages) fetchCloudPage(cloudPageNumber + 1)
-        })
-        root.addView(navRow)
+        root.addView(listBox)
 
         cloudAdapter = CloudAdapter()
         cloudGridView = GridView(this).apply {
@@ -2361,12 +2522,53 @@ class MainActivity : Activity() {
             selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
             adapter = cloudAdapter
             clipToPadding = false
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
+            // Room at the bottom so the last row scrolls clear of the paging pill.
+            setPadding(0, 0, 0, PixelTheme.dp(this@MainActivity, 64))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
             setOnItemClickListener { _, _, position, _ -> showCloudItemViewer(position) }
         }
-        root.addView(cloudGridView)
+        listBox.addView(cloudGridView)
+
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = PixelTheme.dp(this@MainActivity, 24).toFloat()
+                setColor(PixelTheme.TOOLTIP_FILL)
+                setStroke(PixelTheme.dp(this@MainActivity, 1), PixelTheme.TOOLTIP_BORDER)
+            }
+            elevation = PixelTheme.dp(this@MainActivity, 4).toFloat()
+            val hp = PixelTheme.dp(this@MainActivity, 6)
+            setPadding(hp, PixelTheme.dp(this@MainActivity, 4), hp, PixelTheme.dp(this@MainActivity, 4))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply { bottomMargin = PixelTheme.dp(this@MainActivity, 12) }
+        }
+        pill.addView(nakedIconButton("chevron_left", "Previous page", 30) {
+            if (cloudPageNumber > 1) fetchCloudPage(cloudPageNumber - 1)
+        })
+        cloudPageLabel = pixelText(this, cloudPageText(), 11.5f, PixelTheme.TEXT_MUTED, bold = true).apply {
+            gravity = Gravity.CENTER
+            minWidth = PixelTheme.dp(this@MainActivity, 92)
+            val hp = PixelTheme.dp(this@MainActivity, 6)
+            setPadding(hp, 0, hp, 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        pill.addView(cloudPageLabel)
+        pill.addView(nakedIconButton("chevron_right", "Next page", 30) {
+            if (cloudPageNumber < cloudTotalPages) fetchCloudPage(cloudPageNumber + 1)
+        })
+        pill.addView(nakedIconButton("refresh", "Refresh cloud gallery", 30) {
+            fetchCloudPage(cloudPageNumber, reload = true)
+        }, LinearLayout.LayoutParams(
+            PixelTheme.dp(this, 30), PixelTheme.dp(this, 30)
+        ).apply { leftMargin = PixelTheme.dp(this@MainActivity, 6) })
+        listBox.addView(pill)
         return root
     }
 
@@ -3875,7 +4077,7 @@ class MainActivity : Activity() {
                 val saved = saveToLibrary(out.toByteArray(), "drawing.png")
                 refreshLibrary()
                 preprocessLibraryFile(saved)
-                setStatus("Drawing saved to My Material (Model tab).")
+                setStatus("Drawing saved to My Material (Model tab, Local).")
             } catch (e: Exception) {
                 setStatus("Could not save the drawing: ${e.message}")
             } finally {
@@ -4347,6 +4549,8 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     refreshLibrary()
                     preprocessLibraryFile(file)
+                    // Land on Local, where the saved item now is; back from the viewer returns here.
+                    showModelSubtab(MODEL_SUBTAB_LOCAL)
                     setStatus("Animation saved to My Material.", KIND_SUCCESS)
                 }
             } catch (e: Exception) {
@@ -4573,7 +4777,7 @@ class MainActivity : Activity() {
         val items = mutableListOf<ActionItem>()
         when (entry.kind) {
             "AUDIO" -> items.add(ActionItem("Play in Rhythm") {
-                showTab(3)
+                showTab(TAB_RHYTHM)
                 playLibraryTrack(entry.file)
             })
             "GIF" -> {
@@ -5220,7 +5424,7 @@ class MainActivity : Activity() {
                 root = LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.VERTICAL
                     background = PixelBevelDrawable(PixelTheme.SLOT, recessed = true)
-                    val p = PixelTheme.dp(this@MainActivity, 6)
+                    val p = PixelTheme.dp(this@MainActivity, 4)
                     setPadding(p, p, p, p)
                     layoutParams = AbsListView.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -5228,7 +5432,7 @@ class MainActivity : Activity() {
                 }
                 // Square preview area (column width minus the card padding) so a
                 // center-cropped thumbnail fills the frame edge to edge.
-                val padPx = PixelTheme.dp(this@MainActivity, 12)
+                val padPx = PixelTheme.dp(this@MainActivity, 8)
                 val colUsable = if (parent.width > 0) {
                     (parent.width - PixelTheme.dp(this@MainActivity, 16)) / 3 - padPx
                 } else {
@@ -5261,7 +5465,7 @@ class MainActivity : Activity() {
                     ellipsize = TextUtils.TruncateAt.MIDDLE
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = PixelTheme.dp(this@MainActivity, 5) }
+                    ).apply { topMargin = PixelTheme.dp(this@MainActivity, 3) }
                 }
                 val metaView = pixelBody(this@MainActivity, "", 11f, PixelTheme.TEXT_MUTED)
                 root.addView(nameView)
@@ -5336,21 +5540,29 @@ class MainActivity : Activity() {
         private const val SCREEN_ALARMS = "sub_alarms"
         private const val SCREEN_SLOTS = "sub_slots"
         private const val SCREEN_MAINTENANCE = "sub_maintenance"
-        private const val SCREEN_MODEL = "tab_1"
-        private const val SCREEN_CLOUD = "tab_2"
-        private const val SCREEN_HOME = "tab_0"
-        private const val SCREEN_SETTINGS = "tab_4"
+        private const val TAB_HOME = "home"
+        private const val TAB_MODEL = "model"
+        private const val TAB_RHYTHM = "rhythm"
+        private const val TAB_SETTINGS = "settings"
 
+        private const val MODEL_SUBTAB_LOCAL = "local"
+        private const val MODEL_SUBTAB_CLOUD = "cloud"
+
+        private const val SCREEN_HOME = "tab_home"
+        private const val SCREEN_MODEL = "tab_model"
+        private const val SCREEN_RHYTHM = "tab_rhythm"
+        private const val SCREEN_SETTINGS = "tab_settings"
+
+        /** Tabs by stable id (label, icon name); the id is also the saved-tab key, so inserting a tab never shifts saved positions. */
         private val TAB_DEFS = listOf(
-            Triple(0, "Home", "home"),
-            Triple(1, "Model", "chest"),
-            Triple(2, "Cloud", "cloud"),
-            Triple(3, "Rhythm", "music"),
-            Triple(4, "Settings", "gear"),
+            Triple(TAB_HOME, "Home", "home"),
+            Triple(TAB_MODEL, "Model", "chest"),
+            Triple(TAB_RHYTHM, "Rhythm", "music"),
+            Triple(TAB_SETTINGS, "Settings", "gear"),
         )
 
         /** Short labels that fit the narrow hotbar slots at 10sp (full names stay in the header). */
-        private val HOTBAR_LABELS = listOf("Home", "Model", "Cloud", "Rhythm", "Settings")
+        private val HOTBAR_LABELS = listOf("Home", "Model", "Rhythm", "Settings")
 
         private val PANEL_SIZE_OPTIONS = listOf(
             "Auto (from device)", "32x32", "64x64", "16x16", "24x48 (48 wide x 24 high)"

@@ -26,8 +26,9 @@ pill tracks connecting, scanning, demo and connected states.
 Sizes and spacing were compacted in v0.7.0, and the app now self-updates from
 its GitHub releases (a banner appears when a newer release exists; Settings →
 Updates checks on demand; the APK is downloaded, checksum-verified, checked
-against the installed signing certificate, then handed to the system installer). The five
-tabs remain Home / Model / Cloud / Rhythm / Settings; editors (Graffiti,
+against the installed signing certificate, then handed to the system installer). The four
+tabs are Home / Model / Rhythm / Settings — Model holds the Local (My
+Material) and Cloud subtabs; editors (Graffiti,
 Animation, Text, Picture) and tools (Clock & Timers, Color & Effects, Alarms,
 Device Slots) open as full-screen sub-screens. Screens are built lazily once
 and only shown/hidden; all decoding/conversion/network work runs off the main
