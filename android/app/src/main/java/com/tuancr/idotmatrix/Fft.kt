@@ -10,24 +10,44 @@ import kotlin.math.sqrt
  * Turns the loudness of 16 frequency bands into bar heights (0..12), relative to a running
  * peak so quiet music fills the bars as well. Below [minPeak] everything counts as silence,
  * otherwise the noise of an idle microphone would dance at full height.
+ *
+ * An exponential gain rising with band index compensates the natural falloff of
+ * music spectra (bass magnitudes dwarf treble ones): without it the bars — in the
+ * phone preview and on the panel's symmetric scenes alike — lean hard to the
+ * left and the treble end dies under the floor below. The same scaled values
+ * feed preview and panel, so they stay in sync. Full pink flattening would be
+ * ~1.155^band; 1.10^band is the deliberate halfway point (top band ~4.2x the
+ * bottom band's gain), lifting treble without amplifying room hiss as much.
+ * Silence is judged on the raw (ungained) peak so the compensation cannot
+ * promote quiet-room noise over [minPeak].
  */
 class BandScaler(private val minPeak: Float) {
 
     private var peak = 0f
+    private var rawPeak = 0f
 
     fun scale(bands: FloatArray): IntArray {
-        val loudest = bands.max()
+        val gained = FloatArray(bands.size)
+        var gain = 1f
+        for (i in bands.indices) {
+            gained[i] = bands[i] * gain
+            gain *= BAND_GAIN_BASE
+        }
         // once per frame, not per band: the bars of one frame must share a scale
-        peak = maxOf(loudest, peak * 0.98f)
-        if (peak < minPeak) return IntArray(bands.size)
+        peak = maxOf(gained.max(), peak * 0.98f)
+        rawPeak = maxOf(bands.max(), rawPeak * 0.98f)
+        if (rawPeak < minPeak) return IntArray(bands.size)
         val floor = peak * 0.12f
         return IntArray(bands.size) { i ->
-            ((bands[i] - floor) / (peak - floor) * MAX_LEVEL + 0.5f).toInt().coerceIn(0, MAX_LEVEL)
+            ((gained[i] - floor) / (peak - floor) * MAX_LEVEL + 0.5f).toInt().coerceIn(0, MAX_LEVEL)
         }
     }
 
     companion object {
         const val MAX_LEVEL = 12
+
+        /** Per-band gain multiplier, applied exponentially: band i gets BAND_GAIN_BASE^i. */
+        const val BAND_GAIN_BASE = 1.10f
     }
 }
 

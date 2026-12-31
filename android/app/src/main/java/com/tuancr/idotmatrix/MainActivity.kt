@@ -2761,7 +2761,11 @@ class MainActivity : Activity() {
         val buttonRow = horizontalRow(this, 8)
         page.addView(buttonRow)
         val play = pixelButton(this, "Start", fill = PixelTheme.GREEN_DARK) { toggleSnake() }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                topMargin = PixelTheme.dp(this@MainActivity, 6)
+                leftMargin = PixelTheme.dp(this@MainActivity, 2)
+                rightMargin = PixelTheme.dp(this@MainActivity, 2)
+            }
         }
         snakePlayButtons.add(play)
         buttonRow.addView(play)
@@ -2771,13 +2775,21 @@ class MainActivity : Activity() {
         val upRow = horizontalRow(this, 10)
         page.addView(upRow)
         upRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        stackedButton(upRow, this, "Up", weight = 1f) { snakeQueue(SnakeGame.Direction.UP) }
+        stackedButton(upRow, this, "Up", weight = 1f) { snakeQueue(SnakeGame.Direction.UP) }.apply {
+            minimumHeight = PixelTheme.dp(this@MainActivity, 48)
+        }
         upRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         val padRow = horizontalRow(this, 6)
         page.addView(padRow)
-        stackedButton(padRow, this, "Left", weight = 1f) { snakeQueue(SnakeGame.Direction.LEFT) }
-        stackedButton(padRow, this, "Down", weight = 1f) { snakeQueue(SnakeGame.Direction.DOWN) }
-        stackedButton(padRow, this, "Right", weight = 1f) { snakeQueue(SnakeGame.Direction.RIGHT) }
+        stackedButton(padRow, this, "Left", weight = 1f) { snakeQueue(SnakeGame.Direction.LEFT) }.apply {
+            minimumHeight = PixelTheme.dp(this@MainActivity, 48)
+        }
+        stackedButton(padRow, this, "Down", weight = 1f) { snakeQueue(SnakeGame.Direction.DOWN) }.apply {
+            minimumHeight = PixelTheme.dp(this@MainActivity, 48)
+        }
+        stackedButton(padRow, this, "Right", weight = 1f) { snakeQueue(SnakeGame.Direction.RIGHT) }.apply {
+            minimumHeight = PixelTheme.dp(this@MainActivity, 48)
+        }
 
         page.addView(pixelBody(this, "Swipe the preview or use the keys. Gamepad mode is eyes-free: joystick steering while you watch the panel — rotate sideways and the layout follows. Leaving stops the game and puts the clock back on the panel.", 12f).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -3332,7 +3344,11 @@ class MainActivity : Activity() {
         val buttonRow = horizontalRow(this, 8)
         page.addView(buttonRow)
         val play = pixelButton(this, "Start", fill = PixelTheme.GREEN_DARK) { togglePong() }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                topMargin = PixelTheme.dp(this@MainActivity, 6)
+                leftMargin = PixelTheme.dp(this@MainActivity, 2)
+                rightMargin = PixelTheme.dp(this@MainActivity, 2)
+            }
         }
         pongPlayButtons.add(play)
         buttonRow.addView(play)
@@ -3342,6 +3358,7 @@ class MainActivity : Activity() {
         // Hold-to-move paddle buttons: one step on press, then repeat while held.
         fun paddleButton(row: LinearLayout, label: String, dy: Int) {
             val button = stackedButton(row, this, label, weight = 1f) { }
+            button.minimumHeight = PixelTheme.dp(this, 48)
             val repeat = object : Runnable {
                 override fun run() {
                     pongMovePlayer(dy)
@@ -3602,7 +3619,11 @@ class MainActivity : Activity() {
         val buttonRow = horizontalRow(this, 8)
         page.addView(buttonRow)
         val play = pixelButton(this, "Start", fill = PixelTheme.GREEN_DARK) { toggleTetris() }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                topMargin = PixelTheme.dp(this@MainActivity, 6)
+                leftMargin = PixelTheme.dp(this@MainActivity, 2)
+                rightMargin = PixelTheme.dp(this@MainActivity, 2)
+            }
         }
         tetrisPlayButtons.add(play)
         buttonRow.addView(play)
@@ -3614,6 +3635,7 @@ class MainActivity : Activity() {
         // piece across or soft-dropping several cells is one hold, not many taps.
         fun holdButton(row: LinearLayout, label: String, action: () -> Unit) {
             val button = stackedButton(row, this, label, weight = 1f) { }
+            button.minimumHeight = PixelTheme.dp(this, 48)
             val repeat = object : Runnable {
                 override fun run() {
                     action()
@@ -3642,12 +3664,16 @@ class MainActivity : Activity() {
         val moveRow = horizontalRow(this, 6)
         page.addView(moveRow)
         holdButton(moveRow, "Left") { tetrisMove(-1) }
-        stackedButton(moveRow, this, "Rotate", weight = 1f) { tetrisRotate() }
+        stackedButton(moveRow, this, "Rotate", weight = 1f) { tetrisRotate() }.apply {
+            minimumHeight = PixelTheme.dp(this@MainActivity, 48)
+        }
         holdButton(moveRow, "Right") { tetrisMove(1) }
         val dropRow = horizontalRow(this, 6)
         page.addView(dropRow)
         holdButton(dropRow, "Down") { tetrisSoftDrop() }
-        stackedButton(dropRow, this, "Drop", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { tetrisHardDrop() }
+        stackedButton(dropRow, this, "Drop", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { tetrisHardDrop() }.apply {
+            minimumHeight = PixelTheme.dp(this@MainActivity, 48)
+        }
 
         page.addView(pixelBody(this, "Buttons or swipes on the preview: sideways moves, swipe down (or Down) drops one cell, tap/swipe up rotates, Drop locks the piece. The grey piece is where it will land. The Gamepad button is the eyes-free stick (move, rotate, soft-drop, plus a Drop button). Leaving stops the game and puts the clock back on the panel.", 12f).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -3955,23 +3981,22 @@ class MainActivity : Activity() {
         musicCard.addView(musicBox)
         fitMusicList()
 
-        page.addView(sectionHeader(this, "Microphone"))
-        val micCard = pixelCard(this)
-        page.addView(micCard)
-        micToggleRow = PixelToggleRow(this, "Live phone mic rhythm", micCapture != null) { on ->
-            if (on) startMicRhythm() else stopMicRhythm()
-        }
-        micCard.addView(micToggleRow)
+        // The scene picker and its preview are global, not microphone settings: the same
+        // scene is driven by the playing track (player tap) or by the live phone mic,
+        // so they get their own section above Microphone instead of living in the mic card.
+        page.addView(sectionHeader(this, "Panel scene"))
+        val sceneCard = pixelCard(this)
+        page.addView(sceneCard)
 
-        // Live preview: spectrum bars for FFT scenes, 7-LED loudness meter for level scenes.
+        // Live preview of exactly what the panel shows: spectrum bars for FFT scenes, 7-LED loudness meter for level scenes.
         spectrumPreview = SpectrumBarsView(this).apply {
             visibility = if (rhythmUseSpectrum) View.VISIBLE else View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 120)
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 6) }
         }
-        micCard.addView(spectrumPreview)
-        val meterRow = horizontalRow(this, 6).also { micCard.addView(it) }
+        sceneCard.addView(spectrumPreview)
+        val meterRow = horizontalRow(this, 6).also { sceneCard.addView(it) }
         meterRow.visibility = if (rhythmUseSpectrum) View.GONE else View.VISIBLE
         micLevelBlocks.clear()
         for (i in 0 until 7) {
@@ -3987,7 +4012,7 @@ class MainActivity : Activity() {
         }
 
         // Scene picker: 5 level animations + 5 FFT spectrum animations (stock-app set).
-        micCard.addView(pixelLabel(this, "Panel scene (the playing track or the mic drives it):"))
+        sceneCard.addView(pixelLabel(this, "Scene (the playing track or the mic drives it):"))
         rhythmSceneChips.clear()
         val scenes = listOf(
             "Dancer", "Heart", "Bars", "Face", "Lips",
@@ -4002,21 +4027,30 @@ class MainActivity : Activity() {
                 // switch the in-app preview and level meter to match the new scene
                 spectrumPreview?.visibility = if (rhythmUseSpectrum) View.VISIBLE else View.GONE
                 meterRow.visibility = if (rhythmUseSpectrum) View.GONE else View.VISIBLE
-                if (!rhythmUseSpectrum) spectrumPreview?.clear()
+                // Clear both previews on every switch: no stale bars or lit meter blocks carry into the new scene.
+                spectrumPreview?.clear()
+                updateMicLevelBlocks(0)
                 setStatus("Rhythm scene: $name.")
             }
             chip.textSize = PixelTheme.scaledSp(10f)
             rhythmSceneChips.add(chip)
-            val chipRow = micCard.findViewWithTag<LinearLayout>("scene-row-${index / 5}") ?: run {
+            val chipRow = sceneCard.findViewWithTag<LinearLayout>("scene-row-${index / 5}") ?: run {
                 horizontalRow(this, 2).also {
                     it.tag = "scene-row-${index / 5}"
-                    micCard.addView(it)
+                    sceneCard.addView(it)
                 }
             }
             chipRow.addView(chip)
         }
         refreshRhythmChips()
 
+        page.addView(sectionHeader(this, "Microphone"))
+        val micCard = pixelCard(this)
+        page.addView(micCard)
+        micToggleRow = PixelToggleRow(this, "Live phone mic rhythm", micCapture != null) { on ->
+            if (on) startMicRhythm() else stopMicRhythm()
+        }
+        micCard.addView(micToggleRow)
         micCard.addView(pixelLabel(this, "Panel's own microphone (reacts to sound by itself):"))
         micSceneRow = PixelSliderRow(this, "Scene", 1, 4, micSceneRow?.value ?: 1)
         micSensRow = PixelSliderRow(this, "Sensitivity", 0, 100, micSensRow?.value ?: 50, percent = true)
@@ -5009,7 +5043,14 @@ class MainActivity : Activity() {
                     setStatus("Microphone granted.")
                     if (pendingMicStart) {
                         pendingMicStart = false
-                        if (player.isPlaying && ble.isConnected) startPlayerRhythm() else startMicRhythm()
+                        if (player.isPlaying && ble.isConnected) {
+                            // The player tap drives the rhythm now and the mic never started:
+                            // don't leave its toggle on (startMicRhythm flipped it for the request).
+                            micToggleRow?.checked = false
+                            startPlayerRhythm()
+                        } else {
+                            startMicRhythm()
+                        }
                     }
                 }
             }

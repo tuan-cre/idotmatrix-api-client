@@ -46,6 +46,17 @@ class SpectrumTest {
     }
 
     @Test
+    fun compensationKeepsFlatInputFromLeaningLeft() {
+        // Flat (per-band equal) magnitudes must not render as a left-leaning slope:
+        // the rising per-band gain lifts the treble end so all bars fill evenly.
+        val scaler = BandScaler(minPeak = 0.01f)
+        val levels = scaler.scale(FloatArray(16) { 1f })
+        assertEquals(BandScaler.MAX_LEVEL, levels[15])
+        assertTrue(levels[15] > levels[0])
+        assertTrue((0 until levels.lastIndex).all { levels[it] <= levels[it + 1] })
+    }
+
+    @Test
     fun quietRoomNoiseStaysSilent() {
         val random = java.util.Random(3)
         val noise = ShortArray(Fft.SIZE) { (random.nextGaussian() * 40).toInt().toShort() } // about -58 dB
