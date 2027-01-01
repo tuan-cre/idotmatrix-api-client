@@ -68,6 +68,27 @@ class ProtocolTest {
     }
 
     @Test
+    fun uploadHeadersCarrySlotAndDisplayTime() {
+        val image = Protocol.createStaticImagePackets(pixels, index = 4, displayTimeSeconds = 300).first().first()
+        assertEquals(4, image[15].toInt() and 0xFF)
+        assertEquals(300 and 0xFF, image[13].toInt() and 0xFF)
+        assertEquals(300 shr 8, image[14].toInt() and 0xFF)
+
+        val gifPacket = Protocol.createGifPackets(gif, index = 4, displayTimeSeconds = 300).first().first()
+        assertEquals(4, gifPacket[15].toInt() and 0xFF)
+        assertEquals(300 and 0xFF, gifPacket[13].toInt() and 0xFF)
+        assertEquals(300 shr 8, gifPacket[14].toInt() and 0xFF)
+
+        // Defaults: "Show now" in the slot field for pictures, 5 seconds display time.
+        val defaultImage = Protocol.createStaticImagePackets(pixels, index = 4).first().first()
+        assertEquals(4, defaultImage[15].toInt() and 0xFF)
+        assertEquals(Protocol.DEFAULT_DISPLAY_TIME_SECONDS, defaultImage[13].toInt() and 0xFF)
+        assertEquals(0, defaultImage[14].toInt() and 0xFF)
+        val showNow = Protocol.createStaticImagePackets(pixels, index = Protocol.INDEX_SHOW_NOW).first().first()
+        assertEquals(Protocol.INDEX_SHOW_NOW, showNow[15].toInt() and 0xFF)
+    }
+
+    @Test
     fun drawingCommandsFitIntoOneWrite() {
         val cells = List(1024) { it % 32 to it / 32 }
         for (packetSize in listOf(20, 182, 509, 512)) {

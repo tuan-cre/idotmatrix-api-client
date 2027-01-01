@@ -215,6 +215,12 @@ heartbeat treats the link as dead.
 A third party reports the upload acknowledgements of a 32x32 as `01 00 03 00 01` and `01 00 03 00 03`, which
 does not match the 64x64 or the app. (**claim**, probably a transcription error, to be checked on a 32x32)
 
+Android note (v0.9.5): `BleClient` implements the same heartbeat (optional Off/10/20/30/60 s, default 20 s):
+after silence it reads `0x2A00` on `0x1800` with a 3 s wait, counts any read answer, write acknowledgement or
+notification as activity, and closes the link on failure so auto-reconnect can restore it. This is an
+implementation note only — no new wire behaviour or hardware finding is claimed; the Android read path still
+needs a real-panel check (especially with the screen off).
+
 ## Image and GIF uploads
 
 All uploads split the data into chunks of at most 4096 bytes, put a header in front of each and then split the result

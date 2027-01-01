@@ -149,15 +149,19 @@ class MainActivity : Activity() {
     private var pendingReconnect: String? = null
     private var reconnectTries = 0
     private val autoReconnectRunnable = Runnable {
-        prefs.getString("last_device_address", null)?.let { tryReconnect(it) }
+        val address = if (ble.isDemo) DemoDisplay.ADDRESS else prefs.getString("last_device_address", null)
+        if (address != null) tryReconnect(address)
     }
     private var connectedName: String? = null
     private var deviceStatusDetail: String? = null
     private var deviceInfoSummary: String? = null
     private var pendingScan = false
     private var pendingMicStart = false
+    private var passwordProtected = false
     private var homeDisconnectButton: PixelButton? = null
     private var settingsDemoToggle: PixelToggleRow? = null
+    private var settingsHeartbeatSelector: PixelSelectorField? = null
+    private var settingsBenchmarkText: TextView? = null
 
     // ---- diagnostics ----
     private val logEntries = mutableListOf<String>()
@@ -269,9 +273,7 @@ class MainActivity : Activity() {
 
     // ---- games (Snake live pixel-diff rendering) ----
     private var snakeGame: SnakeGame? = null
-    private var snakePrevFrame: IntArray? = null
-    private var snakeClearPending = true
-    private var snakeEverSent = false
+    private val snakeFrame = LiveFrameState()
     private var snakeRunning = false
     private var snakeGeneration = 0
     private val snakeSendBusy = AtomicBoolean(false)
@@ -287,9 +289,7 @@ class MainActivity : Activity() {
 
     // ---- games (Pong live pixel-diff rendering) ----
     private var pongGame: PongGame? = null
-    private var pongPrevFrame: IntArray? = null
-    private var pongClearPending = true
-    private var pongEverSent = false
+    private val pongFrame = LiveFrameState()
     private var pongRunning = false
     private var pongGeneration = 0
     private val pongSendBusy = AtomicBoolean(false)
@@ -305,9 +305,7 @@ class MainActivity : Activity() {
 
     // ---- games (Tetris live pixel-diff rendering) ----
     private var tetrisGame: TetrisGame? = null
-    private var tetrisPrevFrame: IntArray? = null
-    private var tetrisClearPending = true
-    private var tetrisEverSent = false
+    private val tetrisFrame = LiveFrameState()
     private var tetrisRunning = false
     private var tetrisGeneration = 0
     private val tetrisSendBusy = AtomicBoolean(false)
@@ -433,7 +431,10 @@ class MainActivity : Activity() {
     private val alarmWeekdays = mutableSetOf<Int>()
     private var alarmRingSelector: PixelSelectorField? = null
     private var alarmRingPos = 0
+    private var alarmBuzzer = true
     private var alarmBuzzerToggle: PixelToggleRow? = null
+    private var alarmConfiguredLabel: TextView? = null
+    private val alarmConfiguredSlots = mutableSetOf<Int>()
 
     // ---- slots ----
     private var slotsGrid: GridView? = null
@@ -471,6 +472,7 @@ class MainActivity : Activity() {
         override fun onConnected(device: DisplayDevice) {
             val name = ble.deviceNameOf(device)
             connectedName = name
+            passwordProtected = false
             connecting = false
             scanning = false
             ble.stopScan()
@@ -495,13 +497,33 @@ class MainActivity : Activity() {
                         val sizeText = info.screenSize?.toString() ?: "type ${info.screenType}"
                         settingsValues["firmware"]?.text = info.firmwareVersion
                         settingsValues["panel"]?.text = sizeText
-                        deviceStatusDetail = if (info.passwordProtected) "Connected (password protected)" else "Connected"
-                        deviceInfoSummary = "$sizeText · firmware ${info.firmwareVersion}"
+                        passwordProtected = info.passwordProtected
+                        deviceStatusDetail = if (info.passwordProtected) {
+                            "Connected · password protected (sending disabled)"
+                        } else {
+                            "Connected"
+                        }
+                        deviceInfoSummary = "$sizeText · firmware ${info.firmwareVersion}" +
+                            if (info.passwordProtected) " · password protected" else ""
                         if (panelSizeIndex() == 0 && info.screenSize != null) {
                             settingsPanelSelector?.setValue(panelSizeLabel(0))
                         }
-                        setStatus("Connected: $sizeText, firmware ${info.firmwareVersion}")
+                        if (info.passwordProtected) {
+                            setStatus(
+                                "Connected: $sizeText — this display is password-protected; sending is disabled until password support lands.",
+                                KIND_ERROR,
+                            )
+                            showConfirmDialog(
+                                "Password-protected display",
+                                "The display reports that a password is set. The app can read its info but does not support the password verification flow yet, so pictures, clocks, alarms and games cannot be sent. Disconnect and clear the password with the official app, or keep the connection read-only.",
+                                "Disconnect",
+                                danger = true,
+                            ) { disconnectFromDevice() }
+                        } else {
+                            setStatus("Connected: $sizeText, firmware ${info.firmwareVersion}")
+                        }
                     } else {
+                        passwordProtected = false
                         deviceStatusDetail = "Connected (no info reply)"
                         deviceInfoSummary = "Connected · no device info reply"
                         setStatus("Connected, but the device info did not answer — pick the panel size manually.")
@@ -514,8 +536,14 @@ class MainActivity : Activity() {
 
         override fun onDisconnected(reason: String, wasConnected: Boolean) {
             connectedName = null
+            passwordProtected = false
             deviceStatusDetail = null
             deviceInfoSummary = null
+            // Games keep their local state but the next frame after a reconnect must be a full
+            // redraw: the panel may have reset or missed the frames sent while the link was down.
+            snakeFrame.onFailed()
+            pongFrame.onFailed()
+            tetrisFrame.onFailed()
             refreshConnectionUi()
             setStatus(reason, KIND_ERROR)
             scheduleAutoReconnect(wasConnected)
@@ -551,8 +579,10 @@ class MainActivity : Activity() {
         // panels boot showing content) and remember what the app last set.
         powerOn = prefs.getBoolean("power_on", true)
         flipped = prefs.getBoolean("flipped", false)
-        alarmHour = prefs.getInt("alarm_hour", 7).coerceIn(0, 23)
-        alarmMinute = prefs.getInt("alarm_minute", 30).coerceIn(0, 59)
+        loadAlarmForm()
+        val savedRhythmChip = prefs.getInt("rhythm_scene_chip", 0).coerceIn(0, 9)
+        rhythmUseSpectrum = savedRhythmChip >= 5
+        rhythmScene = if (savedRhythmChip >= 5) savedRhythmChip - 5 else savedRhythmChip
         // Populate the library list at startup so slot thumbnails resolve even
         // when the user opens the Slots screen before ever visiting the Model tab.
         refreshLibrary()
@@ -563,6 +593,7 @@ class MainActivity : Activity() {
         if (!startInDemo) clearRememberedDemo()
         ble = createDisplayClient(startInDemo)
         ble.listener = bleListener
+        ble.setHeartbeatInterval(heartbeatIntervalMs())
 
         buildShell()
         modelSubtab = if (prefs.getString("model_subtab", MODEL_SUBTAB_LOCAL) == MODEL_SUBTAB_CLOUD) {
@@ -923,6 +954,8 @@ class MainActivity : Activity() {
         if (!enabled) clearRememberedDemo()
         ble = createDisplayClient(enabled)
         ble.listener = bleListener
+        ble.setHeartbeatInterval(heartbeatIntervalMs())
+        passwordProtected = false
         settingsDemoToggle?.checked = enabled
         refreshConnectionUi()
         if (enabled) {
@@ -1120,7 +1153,10 @@ class MainActivity : Activity() {
             SCREEN_TETRIS -> updateTetrisUi()
             SCREEN_GAME_PAD -> updateGamePadUi()
             SCREEN_GRAFFITI -> ensureDrawingSize()
-            SCREEN_ALARMS -> alarmSourceLabel?.text = alarmSourceText()
+            SCREEN_ALARMS -> {
+                alarmSourceLabel?.text = alarmSourceText()
+                refreshAlarmConfiguredLabel()
+            }
             SCREEN_MAINTENANCE -> {
                 settingsDiagnosticsText?.text = recentLogText()
                 refreshCloudCacheSummary()
@@ -1699,6 +1735,7 @@ class MainActivity : Activity() {
         cancelAutoReconnect()
         ble.disconnect()
         connectedName = null
+        passwordProtected = false
         connecting = false
         scanning = false
         deviceStatusDetail = null
@@ -1712,7 +1749,16 @@ class MainActivity : Activity() {
 
     /** After a lost connection (not after a wanted disconnect) tries again, less and less often. */
     private fun scheduleAutoReconnect(wasConnected: Boolean) {
-        if (ble.isDemo || !prefs.getBoolean("auto_reconnect", false)) return
+        if (ble.isDemo) {
+            // Demo mode always reconnects itself, so a simulated drop can be tested end to end.
+            if (!wasConnected) return
+            reconnectTries = 0
+            setStatus("Trying to reconnect in 1 s…")
+            mainHandler.removeCallbacks(autoReconnectRunnable)
+            mainHandler.postDelayed(autoReconnectRunnable, 1000)
+            return
+        }
+        if (!prefs.getBoolean("auto_reconnect", false)) return
         if (!wasConnected && reconnectTries == 0) return // the user's own attempt failed, they decide
         if (reconnectTries >= RECONNECT_DELAYS_MS.size || !ble.isBluetoothEnabled) {
             reconnectTries = 0
@@ -1772,8 +1818,20 @@ class MainActivity : Activity() {
             setStatus("Not connected — scan and connect first.")
             return false
         }
+        if (passwordProtected) {
+            setStatus("This display is password-protected — password verification is not supported yet.", KIND_ERROR)
+            return false
+        }
         return true
     }
+
+    /** Persisted index into [HEARTBEAT_OPTIONS] (0 = off). */
+    private fun heartbeatIndex(): Int =
+        prefs.getInt("heartbeat_interval_index", DEFAULT_HEARTBEAT_INDEX).coerceIn(0, HEARTBEAT_OPTIONS.lastIndex)
+
+    /** Heartbeat period in milliseconds; 0 keeps dead-link detection off. */
+    private fun heartbeatIntervalMs(): Long =
+        HEARTBEAT_INTERVALS_MS.getOrElse(heartbeatIndex()) { 0L }
 
     /** Sends a command. [onSent] runs on the main thread once the panel has it. */
     private fun sendCommandUi(data: ByteArray, successMessage: String, onSent: () -> Unit = {}): Boolean {
@@ -1895,7 +1953,7 @@ class MainActivity : Activity() {
 
     /** Live draw: send what changed after each finished stroke (when enabled + connected). */
     private fun maybeAutoSendDrawing() {
-        if (!(liveDrawToggle?.checked ?: true) || !ble.isConnected || liveDrawBusy) return
+        if (!(liveDrawToggle?.checked ?: true) || !ble.isConnected || passwordProtected || liveDrawBusy) return
         val view = drawingView ?: return
         if (!view.hasUnsent) return
         val pixels = view.takeUnsent(everything = false)
@@ -1994,6 +2052,34 @@ class MainActivity : Activity() {
 
     private fun destinationIndex(pos: Int): Int =
         if (pos <= 0) Protocol.INDEX_SHOW_NOW else pos - 1
+
+    /** How long each stored item stays on screen in the panel's slot cycle (persisted default). */
+    private fun slotDisplayTimeSeconds(): Int =
+        prefs.getInt("slot_display_time", Protocol.DEFAULT_DISPLAY_TIME_SECONDS).coerceIn(1, 0xFFFF)
+
+    private fun slotDisplayTimeOptions(): List<Int> =
+        (SLOT_DISPLAY_TIME_OPTIONS + slotDisplayTimeSeconds()).distinct().sorted()
+
+    /**
+     * Destination picker shared by pictures, GIFs and cloud items: "Show now" sends directly,
+     * a slot asks for the display time of the stored item's cycle and remembers the choice.
+     * Cancelling the time dialog keeps the previous destination.
+     */
+    private fun chooseDestination(currentPos: Int, onChosen: (pos: Int, displayTimeSeconds: Int) -> Unit) {
+        showChoiceDialog("Destination", DEST_OPTIONS, currentPos) { picked ->
+            if (picked == 0) {
+                onChosen(0, slotDisplayTimeSeconds())
+            } else {
+                val options = slotDisplayTimeOptions()
+                val labels = options.map { "Each item shows for $it seconds" }
+                showChoiceDialog("Slot display time", labels, options.indexOf(slotDisplayTimeSeconds())) { timeIndex ->
+                    val seconds = options[timeIndex]
+                    prefs.edit().putInt("slot_display_time", seconds).apply()
+                    onChosen(picked, seconds)
+                }
+            }
+        }
+    }
 
     // ------------------------------------------------------------------ screen builders
 
@@ -3126,9 +3212,7 @@ class MainActivity : Activity() {
         val size = currentScreenSize()
         snakeGame = SnakeGame(size.width, size.height)
         snakeGeneration++
-        snakePrevFrame = null
-        snakeClearPending = true
-        snakeEverSent = false
+        snakeFrame.reset()
         snakeSendBusy.set(false)
         snakeLastMs = 0
         snakeLastCommands = 0
@@ -3159,13 +3243,16 @@ class MainActivity : Activity() {
     }
 
     private fun startSnakeLoop() {
+        if (!requireConnected()) return
         snakeRunning = true
+        ble.setHighPriority(true)
         mainHandler.removeCallbacks(snakeTickRunnable)
         mainHandler.postDelayed(snakeTickRunnable, 0)
         updateSnakeUi()
     }
 
     private fun stopSnakeLoop() {
+        if (snakeRunning) ble.setHighPriority(false)
         snakeRunning = false
         mainHandler.removeCallbacks(snakeTickRunnable)
     }
@@ -3175,7 +3262,7 @@ class MainActivity : Activity() {
         if (snakeGame == null) return
         stopSnakeLoop()
         snakeGeneration++
-        if (snakeEverSent && ble.isConnected) {
+        if (snakeFrame.everSent && ble.isConnected) {
             val client = ble
             client.io {
                 client.sendCommand(Protocol.setTimeCommand(), waitForAck = false)
@@ -3188,9 +3275,7 @@ class MainActivity : Activity() {
                 )
             }
         }
-        snakeEverSent = false
-        snakePrevFrame = null
-        snakeClearPending = true
+        snakeFrame.reset()
         snakeSendBusy.set(false)
     }
 
@@ -3206,6 +3291,7 @@ class MainActivity : Activity() {
         sendSnakeFrame(frame, generation)
         if (!game.alive || game.won) {
             snakeRunning = false
+            ble.setHighPriority(false)
             buzz(160)
             if (game.won) {
                 setStatus("Snake complete — board filled. Score ${game.score}.", KIND_SUCCESS)
@@ -3230,9 +3316,9 @@ class MainActivity : Activity() {
         if (!ble.isConnected) return
         if (!snakeSendBusy.compareAndSet(false, true)) return
         val client = ble
-        val clear = snakeClearPending && snakePrevFrame == null
-        val baseline = snakePrevFrame ?: if (clear) IntArray(frame.size) { SnakeGame.BLACK } else null
-        val diff = GameDiff.diff(baseline, frame, game.width, game.height)
+        val plan = snakeFrame.begin(frame.size, SnakeGame.BLACK)
+        val clear = plan.clear
+        val diff = GameDiff.diff(plan.baseline, frame, game.width, game.height)
         val perCommand = Protocol.graffitiPixelsPerCommand(client.blePacketSize)
         val commands = (if (clear) 1 else 0) + diff.values.sumOf { (it.size + perCommand - 1) / perCommand }
         val queued = client.io {
@@ -3252,14 +3338,11 @@ class MainActivity : Activity() {
                 snakeLastMs = ms
                 snakeLastCommands = commands
                 if (ok) {
-                    snakePrevFrame = frame
-                    snakeClearPending = false
-                    snakeEverSent = true
+                    snakeFrame.onSent(frame)
                     snakeFramesSent++
                 } else {
                     // Partial frame on the panel: force a full resync next frame.
-                    snakePrevFrame = null
-                    snakeClearPending = false
+                    snakeFrame.onFailed()
                     setStatus("A game frame could not be sent — resyncing.")
                 }
                 updateSnakeUi()
@@ -3267,8 +3350,7 @@ class MainActivity : Activity() {
         }
         if (!queued) {
             snakeSendBusy.set(false)
-            snakePrevFrame = null
-            snakeClearPending = false
+            snakeFrame.onFailed()
         }
     }
 
@@ -3402,9 +3484,7 @@ class MainActivity : Activity() {
         val size = currentScreenSize()
         pongGame = PongGame(size.width, size.height)
         pongGeneration++
-        pongPrevFrame = null
-        pongClearPending = true
-        pongEverSent = false
+        pongFrame.reset()
         pongSendBusy.set(false)
         pongLastMs = 0
         pongLastCommands = 0
@@ -3443,13 +3523,16 @@ class MainActivity : Activity() {
     }
 
     private fun startPongLoop() {
+        if (!requireConnected()) return
         pongRunning = true
+        ble.setHighPriority(true)
         mainHandler.removeCallbacks(pongTickRunnable)
         mainHandler.postDelayed(pongTickRunnable, 0)
         updatePongUi()
     }
 
     private fun stopPongLoop() {
+        if (pongRunning) ble.setHighPriority(false)
         pongRunning = false
         mainHandler.removeCallbacks(pongTickRunnable)
     }
@@ -3459,7 +3542,7 @@ class MainActivity : Activity() {
         if (pongGame == null) return
         stopPongLoop()
         pongGeneration++
-        if (pongEverSent && ble.isConnected) {
+        if (pongFrame.everSent && ble.isConnected) {
             val client = ble
             client.io {
                 client.sendCommand(Protocol.setTimeCommand(), waitForAck = false)
@@ -3472,9 +3555,7 @@ class MainActivity : Activity() {
                 )
             }
         }
-        pongEverSent = false
-        pongPrevFrame = null
-        pongClearPending = true
+        pongFrame.reset()
         pongSendBusy.set(false)
     }
 
@@ -3490,6 +3571,7 @@ class MainActivity : Activity() {
         sendPongFrame(frame, generation)
         if (game.finished) {
             pongRunning = false
+            ble.setHighPriority(false)
             buzz(160)
             if (game.playerWon) {
                 setStatus("Pong match won — ${game.playerScore}:${game.aiScore}.", KIND_SUCCESS)
@@ -3509,9 +3591,9 @@ class MainActivity : Activity() {
         if (!ble.isConnected) return
         if (!pongSendBusy.compareAndSet(false, true)) return
         val client = ble
-        val clear = pongClearPending && pongPrevFrame == null
-        val baseline = pongPrevFrame ?: if (clear) IntArray(frame.size) { PongGame.BLACK } else null
-        val diff = GameDiff.diff(baseline, frame, game.width, game.height)
+        val plan = pongFrame.begin(frame.size, PongGame.BLACK)
+        val clear = plan.clear
+        val diff = GameDiff.diff(plan.baseline, frame, game.width, game.height)
         val perCommand = Protocol.graffitiPixelsPerCommand(client.blePacketSize)
         val commands = (if (clear) 1 else 0) + diff.values.sumOf { (it.size + perCommand - 1) / perCommand }
         val queued = client.io {
@@ -3531,14 +3613,11 @@ class MainActivity : Activity() {
                 pongLastMs = ms
                 pongLastCommands = commands
                 if (ok) {
-                    pongPrevFrame = frame
-                    pongClearPending = false
-                    pongEverSent = true
+                    pongFrame.onSent(frame)
                     pongFramesSent++
                 } else {
                     // Partial frame on the panel: force a full resync next frame.
-                    pongPrevFrame = null
-                    pongClearPending = false
+                    pongFrame.onFailed()
                     setStatus("A game frame could not be sent — resyncing.")
                 }
                 updatePongUi()
@@ -3546,8 +3625,7 @@ class MainActivity : Activity() {
         }
         if (!queued) {
             pongSendBusy.set(false)
-            pongPrevFrame = null
-            pongClearPending = false
+            pongFrame.onFailed()
         }
     }
 
@@ -3689,9 +3767,7 @@ class MainActivity : Activity() {
         val size = currentScreenSize()
         tetrisGame = TetrisGame(size.width, size.height)
         tetrisGeneration++
-        tetrisPrevFrame = null
-        tetrisClearPending = true
-        tetrisEverSent = false
+        tetrisFrame.reset()
         tetrisSendBusy.set(false)
         tetrisLastMs = 0
         tetrisLastCommands = 0
@@ -3750,13 +3826,16 @@ class MainActivity : Activity() {
     }
 
     private fun startTetrisLoop() {
+        if (!requireConnected()) return
         tetrisRunning = true
+        ble.setHighPriority(true)
         mainHandler.removeCallbacks(tetrisTickRunnable)
         mainHandler.postDelayed(tetrisTickRunnable, 0)
         updateTetrisUi()
     }
 
     private fun stopTetrisLoop() {
+        if (tetrisRunning) ble.setHighPriority(false)
         tetrisRunning = false
         mainHandler.removeCallbacks(tetrisTickRunnable)
     }
@@ -3766,7 +3845,7 @@ class MainActivity : Activity() {
         if (tetrisGame == null) return
         stopTetrisLoop()
         tetrisGeneration++
-        if (tetrisEverSent && ble.isConnected) {
+        if (tetrisFrame.everSent && ble.isConnected) {
             val client = ble
             client.io {
                 client.sendCommand(Protocol.setTimeCommand(), waitForAck = false)
@@ -3779,9 +3858,7 @@ class MainActivity : Activity() {
                 )
             }
         }
-        tetrisEverSent = false
-        tetrisPrevFrame = null
-        tetrisClearPending = true
+        tetrisFrame.reset()
         tetrisSendBusy.set(false)
     }
 
@@ -3797,6 +3874,7 @@ class MainActivity : Activity() {
         sendTetrisFrame(frame, generation)
         if (game.gameOver) {
             tetrisRunning = false
+            ble.setHighPriority(false)
             buzz(160)
             setStatus("Tetris game over — score ${game.score}, ${game.lines} lines.", KIND_ERROR)
             updateTetrisUi()
@@ -3812,9 +3890,9 @@ class MainActivity : Activity() {
         if (!ble.isConnected) return
         if (!tetrisSendBusy.compareAndSet(false, true)) return
         val client = ble
-        val clear = tetrisClearPending && tetrisPrevFrame == null
-        val baseline = tetrisPrevFrame ?: if (clear) IntArray(frame.size) { TetrisGame.BLACK } else null
-        val diff = GameDiff.diff(baseline, frame, game.width, game.height)
+        val plan = tetrisFrame.begin(frame.size, TetrisGame.BLACK)
+        val clear = plan.clear
+        val diff = GameDiff.diff(plan.baseline, frame, game.width, game.height)
         val perCommand = Protocol.graffitiPixelsPerCommand(client.blePacketSize)
         val commands = (if (clear) 1 else 0) + diff.values.sumOf { (it.size + perCommand - 1) / perCommand }
         val queued = client.io {
@@ -3834,14 +3912,11 @@ class MainActivity : Activity() {
                 tetrisLastMs = ms
                 tetrisLastCommands = commands
                 if (ok) {
-                    tetrisPrevFrame = frame
-                    tetrisClearPending = false
-                    tetrisEverSent = true
+                    tetrisFrame.onSent(frame)
                     tetrisFramesSent++
                 } else {
                     // Partial frame on the panel: force a full resync next frame.
-                    tetrisPrevFrame = null
-                    tetrisClearPending = false
+                    tetrisFrame.onFailed()
                     setStatus("A game frame could not be sent — resyncing.")
                 }
                 updateTetrisUi()
@@ -3849,8 +3924,7 @@ class MainActivity : Activity() {
         }
         if (!queued) {
             tetrisSendBusy.set(false)
-            tetrisPrevFrame = null
-            tetrisClearPending = false
+            tetrisFrame.onFailed()
         }
     }
 
@@ -4023,6 +4097,7 @@ class MainActivity : Activity() {
             chip.setOnClickListener {
                 rhythmUseSpectrum = index >= 5
                 rhythmScene = if (index >= 5) index - 5 else index
+                prefs.edit().putInt("rhythm_scene_chip", index).apply()
                 refreshRhythmChips()
                 // switch the in-app preview and level meter to match the new scene
                 spectrumPreview?.visibility = if (rhythmUseSpectrum) View.VISIBLE else View.GONE
@@ -4052,8 +4127,14 @@ class MainActivity : Activity() {
         }
         micCard.addView(micToggleRow)
         micCard.addView(pixelLabel(this, "Panel's own microphone (reacts to sound by itself):"))
-        micSceneRow = PixelSliderRow(this, "Scene", 1, 4, micSceneRow?.value ?: 1)
-        micSensRow = PixelSliderRow(this, "Sensitivity", 0, 100, micSensRow?.value ?: 50, percent = true)
+        micSceneRow = PixelSliderRow(
+            this, "Scene", 1, 4, prefs.getInt("mic_scene", 1).coerceIn(1, 4),
+            onStop = { v -> prefs.edit().putInt("mic_scene", v).apply() },
+        )
+        micSensRow = PixelSliderRow(
+            this, "Sensitivity", 0, 100, prefs.getInt("mic_sensitivity", 50).coerceIn(0, 100), percent = true,
+            onStop = { v -> prefs.edit().putInt("mic_sensitivity", v).apply() },
+        )
         micCard.addView(micSceneRow)
         micCard.addView(micSensRow)
         stackedButton(micCard, this, "Start microphone mode", fill = PixelTheme.GREEN_DARK) {
@@ -4206,6 +4287,24 @@ class MainActivity : Activity() {
             if (!on) cancelAutoReconnect()
             setStatus(if (on) "Reconnects on launch and after a lost connection." else "Automatic reconnect off.")
         })
+        settingsHeartbeatSelector = PixelSelectorField(
+            this, "Dead-link heartbeat", HEARTBEAT_OPTIONS[heartbeatIndex()]
+        ) {
+            showChoiceDialog("Heartbeat", HEARTBEAT_OPTIONS, heartbeatIndex()) { picked ->
+                prefs.edit().putInt("heartbeat_interval_index", picked).apply()
+                settingsHeartbeatSelector?.setValue(HEARTBEAT_OPTIONS[picked])
+                ble.setHeartbeatInterval(heartbeatIntervalMs())
+                setStatus(
+                    if (heartbeatIntervalMs() > 0) {
+                        "Heartbeat: check the link after ${HEARTBEAT_OPTIONS[picked]} of silence."
+                    } else {
+                        "Heartbeat off."
+                    }
+                )
+            }
+        }
+        connCard.addView(settingsHeartbeatSelector)
+        connCard.addView(pixelLabel(this, "When idle, reads the GATT device name (safe for a dark screen); a dead link is closed so Reconnect can restore it."))
         settingsDemoToggle = PixelToggleRow(this, "Demo display (no hardware)", ble.isDemo) { on ->
             setDemoMode(on)
         }
@@ -4364,6 +4463,39 @@ class MainActivity : Activity() {
             )
         }
         diagCard.addView(settingsDiagnosticsText)
+        settingsBenchmarkText = pixelBody(
+            this, "BLE benchmark not run yet (needs a connected real display).", 12f, PixelTheme.TEXT_MUTED,
+        )
+        diagCard.addView(settingsBenchmarkText)
+        val benchRow = horizontalRow(this, 4).also { diagCard.addView(it) }
+        stackedButton(benchRow, this, "BLE benchmark", fill = PixelTheme.GREEN_DARK, snow = false, weight = 1f) {
+            if (ble.isDemo) {
+                setStatus("BLE benchmark needs a real display — demo mode has no radio.", KIND_INFO)
+                return@stackedButton
+            }
+            if (!requireConnected()) return@stackedButton
+            val client = ble
+            settingsBenchmarkText?.text = "Measuring acked writes (balanced vs high priority)…"
+            val queued = client.io {
+                val report = try {
+                    client.runWriteBenchmark(40)
+                } catch (e: Exception) {
+                    "Benchmark failed: ${e.message ?: e.javaClass.simpleName}"
+                }
+                runOnUiThread {
+                    settingsBenchmarkText?.text = report
+                    setStatus(report, KIND_INFO)
+                }
+            }
+            if (!queued) setStatus("Not connected — scan and connect first.", KIND_ERROR)
+        }
+        stackedButton(benchRow, this, "Simulate drop", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
+            if (ble.isDemo) {
+                ble.simulateLinkDrop()
+            } else {
+                setStatus("Simulate drop is only available in demo mode.", KIND_INFO)
+            }
+        }
         val diagRow = horizontalRow(this, 4).also { diagCard.addView(it) }
         stackedButton(diagRow, this, "Copy log", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -4427,9 +4559,12 @@ class MainActivity : Activity() {
         picPngToggle = PixelToggleRow(this, "Send as PNG (instead of raw RGB)", picPngToggle?.checked ?: false) { }
         card.addView(picPngToggle)
         picDestSelector = PixelSelectorField(this, "Destination", DEST_OPTIONS[picDestPos]) {
-            showChoiceDialog("Destination", DEST_OPTIONS, picDestPos) { picked ->
+            chooseDestination(picDestPos) { picked, seconds ->
                 picDestPos = picked
                 picDestSelector?.setValue(DEST_OPTIONS[picked])
+                if (picked != 0) {
+                    setStatus("Slot ${destinationIndex(picked)}: each stored item shows for $seconds seconds.")
+                }
             }
         }
         card.addView(picDestSelector)
@@ -4462,9 +4597,12 @@ class MainActivity : Activity() {
         gifKeepFpsToggle = PixelToggleRow(this, "Keep original frame rate (larger upload)", gifKeepFpsToggle?.checked ?: false) { refreshGifPreview() }
         card.addView(gifKeepFpsToggle)
         gifDestSelector = PixelSelectorField(this, "Destination", DEST_OPTIONS[gifDestPos]) {
-            showChoiceDialog("Destination", DEST_OPTIONS, gifDestPos) { picked ->
+            chooseDestination(gifDestPos) { picked, seconds ->
                 gifDestPos = picked
                 gifDestSelector?.setValue(DEST_OPTIONS[picked])
+                if (picked != 0) {
+                    setStatus("Slot ${destinationIndex(picked)}: each stored item shows for $seconds seconds.")
+                }
             }
         }
         card.addView(gifDestSelector)
@@ -4805,6 +4943,47 @@ class MainActivity : Activity() {
 
     // ---- Alarms ----
 
+    /** Restores the whole alarm form, not only the last time. */
+    private fun loadAlarmForm() {
+        alarmSlotPos = prefs.getInt("alarm_slot", 0).coerceIn(0, 9)
+        alarmHour = prefs.getInt("alarm_hour", 7).coerceIn(0, 23)
+        alarmMinute = prefs.getInt("alarm_minute", 30).coerceIn(0, 59)
+        alarmWeekdays.clear()
+        prefs.getString("alarm_weekdays", "").orEmpty().split(',').forEach { part ->
+            part.trim().toIntOrNull()?.takeIf { it in 0..6 }?.let { alarmWeekdays.add(it) }
+        }
+        val savedRing = prefs.getInt("alarm_ring_seconds", RING_DURATIONS[0])
+        alarmRingPos = RING_DURATIONS.indexOf(savedRing).let { if (it >= 0) it else 0 }
+        alarmBuzzer = prefs.getBoolean("alarm_buzzer", true)
+        alarmConfiguredSlots.clear()
+        prefs.getString("alarm_configured_slots", "").orEmpty().split(',').forEach { part ->
+            part.trim().toIntOrNull()?.takeIf { it in 0..9 }?.let { alarmConfiguredSlots.add(it) }
+        }
+    }
+
+    private fun saveAlarmForm() {
+        prefs.edit()
+            .putInt("alarm_slot", alarmSlotPos)
+            .putInt("alarm_hour", alarmHour)
+            .putInt("alarm_minute", alarmMinute)
+            .putString("alarm_weekdays", alarmWeekdays.sorted().joinToString(","))
+            .putInt("alarm_ring_seconds", RING_DURATIONS[alarmRingPos])
+            .putBoolean("alarm_buzzer", alarmBuzzer)
+            .apply()
+    }
+
+    private fun saveAlarmConfigured() {
+        prefs.edit().putString("alarm_configured_slots", alarmConfiguredSlots.sorted().joinToString(",")).apply()
+    }
+
+    private fun alarmConfiguredText(): String =
+        if (alarmConfiguredSlots.isEmpty()) "No alarm slots set from this app yet."
+        else "Set from this app: " + alarmConfiguredSlots.sorted().joinToString(", ") { "slot $it" }
+
+    private fun refreshAlarmConfiguredLabel() {
+        alarmConfiguredLabel?.text = alarmConfiguredText()
+    }
+
     private fun alarmTimeText(): String = android.text.format.DateFormat.getTimeFormat(this).format(
         java.util.GregorianCalendar(2000, 0, 1, alarmHour, alarmMinute).time
     )
@@ -4814,7 +4993,7 @@ class MainActivity : Activity() {
         TimePickerDialog(this, theme, { _, hour, minute ->
             alarmHour = hour
             alarmMinute = minute
-            prefs.edit().putInt("alarm_hour", hour).putInt("alarm_minute", minute).apply()
+            saveAlarmForm()
             alarmTimeSelector?.setValue(alarmTimeText())
         }, alarmHour, alarmMinute, android.text.format.DateFormat.is24HourFormat(this)).show()
     }
@@ -4840,19 +5019,25 @@ class MainActivity : Activity() {
             showChoiceDialog("Alarm slot", slotOptions, alarmSlotPos) { picked ->
                 alarmSlotPos = picked
                 alarmSlotSelector?.setValue(slotOptions[picked])
+                saveAlarmForm()
             }
         }
         card.addView(alarmSlotSelector)
+        alarmConfiguredLabel = pixelLabel(this, alarmConfiguredText())
+        card.addView(alarmConfiguredLabel)
         alarmTimeSelector = PixelSelectorField(this, "Time", alarmTimeText()) { pickAlarmTime() }
         card.addView(alarmTimeSelector)
         card.addView(pixelLabel(this, "Repeat on (none = once):"))
         val weekdayRow = horizontalRow(this, 2).also { card.addView(it) }
         alarmWeekdayChips.clear()
         for ((index, dayName) in WEEKDAY_NAMES.withIndex()) {
-            val chip = PixelChip(this, dayName) {
+            val chip = PixelChip(this, dayName) { }
+            chip.setOnClickListener {
                 if (alarmWeekdays.contains(index)) alarmWeekdays.remove(index) else alarmWeekdays.add(index)
                 alarmWeekdayChips.forEachIndexed { i, c -> c.setChipSelected(alarmWeekdays.contains(i)) }
+                saveAlarmForm()
             }
+            chip.setChipSelected(alarmWeekdays.contains(index))
             chip.textSize = PixelTheme.scaledSp(10f)
             alarmWeekdayChips.add(chip)
             weekdayRow.addView(chip)
@@ -4862,19 +5047,28 @@ class MainActivity : Activity() {
             showChoiceDialog("Ring duration", ringOptions, alarmRingPos) { picked ->
                 alarmRingPos = picked
                 alarmRingSelector?.setValue(ringOptions[picked])
+                saveAlarmForm()
             }
         }
         card.addView(alarmRingSelector)
-        alarmBuzzerToggle = PixelToggleRow(this, "Buzzer beep", alarmBuzzerToggle?.checked ?: true) { }
+        alarmBuzzerToggle = PixelToggleRow(this, "Buzzer beep", alarmBuzzer) { on ->
+            alarmBuzzer = on
+            saveAlarmForm()
+        }
         card.addView(alarmBuzzerToggle)
         stackedButton(card, this, "Disable alarm", danger = true) {
+            val slot = alarmSlotPos
             sendCommandUi(
                 Protocol.disableAlarmCommand(
-                    alarmSlotPos, alarmHour, alarmMinute,
-                    RING_DURATIONS[alarmRingPos], alarmBuzzerToggle?.checked ?: true, alarmWeekdays.toSet(),
+                    slot, alarmHour, alarmMinute,
+                    RING_DURATIONS[alarmRingPos], alarmBuzzer, alarmWeekdays.toSet(),
                 ),
                 "Alarm disabled."
-            )
+            ) {
+                alarmConfiguredSlots.remove(slot)
+                saveAlarmConfigured()
+                refreshAlarmConfiguredLabel()
+            }
         }
         card.addView(pixelLabel(this, "Only slot 0 is known to ring on every panel — try it first."))
         return root
@@ -5283,6 +5477,7 @@ class MainActivity : Activity() {
         val nearest = picPixelToggle?.checked ?: false
         val asPng = picPngToggle?.checked ?: false
         val index = destinationIndex(picDestPos)
+        val displayTime = slotDisplayTimeSeconds()
         startUpload("Sending picture", prepare = {
             val file = name?.let { File(libraryDir(), it) }?.takeIf { it.isFile }
             val data = if (file != null) {
@@ -5292,7 +5487,7 @@ class MainActivity : Activity() {
             }
             val shown = ImageConverter.correctedBitmap(src, size.width, size.height, mode, nearest, correction)
             packetUpload(
-                Protocol.createStaticImagePackets(data, ble.blePacketSize, index),
+                Protocol.createStaticImagePackets(data, ble.blePacketSize, index, displayTime),
                 sentMessage("Picture", index), listOf(shown to 0),
             )
         }) {
@@ -5316,16 +5511,18 @@ class MainActivity : Activity() {
         val mode = fitMode(gifFitPos)
         val nearest = gifPixelToggle?.checked ?: true
         val index = destinationIndex(gifDestPos)
+        val displayTime = slotDisplayTimeSeconds()
         startUpload("Sending GIF", prepare = {
-            gifUpload(convertGifCached(src, size.width, size.height, mode, nearest, correction), "GIF", index)
+            gifUpload(convertGifCached(src, size.width, size.height, mode, nearest, correction), "GIF", index, displayTime)
         }) {
             if (index in 0..11 && name != null) recordSlotItem(index, name)
             resendLast = { sendGif() }
         }
     }
 
-    private fun gifUpload(converted: ByteArray, what: String, index: Int): Upload = packetUpload(
-        Protocol.createGifPackets(converted, ble.blePacketSize, index), sentMessage(what, index), framesOf(converted),
+    private fun gifUpload(converted: ByteArray, what: String, index: Int, displayTimeSeconds: Int): Upload = packetUpload(
+        Protocol.createGifPackets(converted, ble.blePacketSize, index, displayTimeSeconds),
+        sentMessage(what, index), framesOf(converted),
     )
 
     private fun sendText() {
@@ -5426,7 +5623,7 @@ class MainActivity : Activity() {
         val minute = alarmMinute
         val weekdays = alarmWeekdays.toSet()
         val ring = RING_DURATIONS[alarmRingPos]
-        val buzzer = alarmBuzzerToggle?.checked ?: true
+        val buzzer = alarmBuzzer
         val gif = gifBytes.takeIf { lastMediaIsGif }
         val picture = sourceBitmap
         if (gif == null && picture == null) {
@@ -5454,7 +5651,11 @@ class MainActivity : Activity() {
                 // the device only rings at the real time, and it loses it without power
                 before = { client -> client.sendCommand(Protocol.setTimeCommand(), waitForAck = false) },
             )
-        }) { }
+        }) {
+            alarmConfiguredSlots.add(slot)
+            saveAlarmConfigured()
+            refreshAlarmConfiguredLabel()
+        }
     }
 
     // ------------------------------------------------------------------ cloud
@@ -5900,16 +6101,12 @@ class MainActivity : Activity() {
     }
 
     private fun showCloudItemActions(item: CloudGallery.Item) {
-        showChoiceDialog(
-            "Animation #${item.fileId}",
-            DEST_OPTIONS,
-            0,
-        ) { picked ->
-            downloadCloudAndSend(item, picked)
+        chooseDestination(0) { picked, seconds ->
+            downloadCloudAndSend(item, picked, seconds)
         }
     }
 
-    private fun downloadCloudAndSend(item: CloudGallery.Item, slotPos: Int) {
+    private fun downloadCloudAndSend(item: CloudGallery.Item, slotPos: Int, displayTimeSeconds: Int) {
         val size = currentScreenSize()
         val correction = getCorrection()
         val index = destinationIndex(slotPos)
@@ -5917,19 +6114,24 @@ class MainActivity : Activity() {
         startUpload("Sending animation", prepare = {
             val file = keepCloudItem(item)
             if (isGif(cloudBytes(item))) {
-                gifUpload(convertGifCached(cloudBytes(item), size.width, size.height, fit, true, correction), "Animation", index)
+                gifUpload(
+                    convertGifCached(cloudBytes(item), size.width, size.height, fit, true, correction),
+                    "Animation", index, displayTimeSeconds,
+                )
             } else {
                 val picture = PictureLoader.decode(MAX_PICTURE_SIDE) { file.inputStream() }
                 val shown = ImageConverter.correctedBitmap(picture, size.width, size.height, fit, true, correction)
                 packetUpload(
-                    Protocol.createStaticImagePackets(ImageConverter.bitmapToRgbBytes(shown), ble.blePacketSize, index),
+                    Protocol.createStaticImagePackets(
+                        ImageConverter.bitmapToRgbBytes(shown), ble.blePacketSize, index, displayTimeSeconds,
+                    ),
                     sentMessage("Picture", index), listOf(shown to 0),
                 )
             }
         }) {
             refreshLibrary()
             if (index in 0..11) recordSlotItem(index, "c:${item.fileId}")
-            resendLast = { downloadCloudAndSend(item, slotPos) }
+            resendLast = { downloadCloudAndSend(item, slotPos, displayTimeSeconds) }
         }
     }
 
@@ -6932,5 +7134,13 @@ class MainActivity : Activity() {
 
         private val RING_DURATIONS = listOf(10, 30, 60, 300, 900)
         private val WEEKDAY_NAMES = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+        /** Values behind the heartbeat selector; 0 disables dead-link detection. */
+        private val HEARTBEAT_OPTIONS = listOf("Off", "10 seconds", "20 seconds", "30 seconds", "60 seconds")
+        private val HEARTBEAT_INTERVALS_MS = longArrayOf(0L, 10_000L, 20_000L, 30_000L, 60_000L)
+        private const val DEFAULT_HEARTBEAT_INDEX = 2
+
+        /** Display times offered when storing a picture/GIF into a device slot (seconds). */
+        private val SLOT_DISPLAY_TIME_OPTIONS = listOf(5, 10, 15, 30, 60, 120, 300, 600)
     }
 }

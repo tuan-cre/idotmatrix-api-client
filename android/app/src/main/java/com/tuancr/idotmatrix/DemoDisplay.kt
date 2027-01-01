@@ -169,6 +169,19 @@ class DemoDisplay : DisplayClient {
         deviceInfo = null
     }
 
+    /** Drops the simulated link without a user disconnect, to exercise auto-reconnect in demo mode. */
+    override fun simulateLinkDrop() {
+        if (shutDown || !isConnected) return
+        connectionToken++
+        isConnected = false
+        deviceInfo = null
+        mainHandler.post {
+            if (!shutDown && !isConnected) {
+                listener?.onDisconnected("Simulated link drop — testing auto-reconnect.", wasConnected = true)
+            }
+        }
+    }
+
     override fun requestDeviceInfo(timeoutMs: Long): Protocol.DeviceInfo? {
         check(isConnected) { "Not connected" }
         if (!sleepCancellable(INFO_DELAY_MS) { !isConnected }) return null

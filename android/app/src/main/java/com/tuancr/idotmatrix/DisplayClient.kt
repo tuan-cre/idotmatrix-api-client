@@ -88,6 +88,23 @@ interface DisplayClient {
 
     fun requestDeviceInfo(timeoutMs: Long = 5000): Protocol.DeviceInfo?
 
+    /**
+     * Dead-link detection: after [intervalMs] of silence the client pings the panel with a
+     * standard GATT device-name read and drops the link when it does not answer. 0 disables it.
+     * Clients without a radio (demo) may ignore this.
+     */
+    fun setHeartbeatInterval(intervalMs: Long) {}
+
+    /** Requests a faster BLE connection interval while a live game renders. */
+    fun setHighPriority(high: Boolean) {}
+
+    /** Test hook for the demo display: drop the simulated link as if the panel vanished. */
+    fun simulateLinkDrop() {}
+
+    /** Measures acked write speed on the connected display; blocking, call from [io]. */
+    fun runWriteBenchmark(rounds: Int = 40): String =
+        "BLE benchmark needs a real display (demo mode has no radio)."
+
     fun deviceNameOf(device: DisplayDevice?): String {
         if (device == null) return "(none)"
         return device.name ?: device.address

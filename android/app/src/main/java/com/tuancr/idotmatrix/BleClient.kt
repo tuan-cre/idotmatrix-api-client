@@ -19,6 +19,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -89,6 +91,36 @@ class BleClient(context: Context) : DisplayClient {
 
     @Volatile
     private var pendingWrite: PendingWrite? = null
+
+    /** A GATT read waiting for its callback (heartbeat). */
+    private class PendingRead {
+        val latch = CountDownLatch(1)
+
+        @Volatile
+        var ok = false
+
+        fun finish(success: Boolean) {
+            ok = success
+            latch.countDown()
+        }
+    }
+
+    @Volatile
+    private var pendingRead: PendingRead? = null
+
+    // Dead-link detection: after this much silence read the standard GATT device-name
+    // characteristic (see docs/DEVICE-PROTOCOL.md — Heartbeat). 0 disables it.
+    @Volatile
+    private var heartbeatIntervalMs = 0L
+
+    /** Uptime of the last confirmed write or notification from the display. */
+    @Volatile
+    private var lastActivityMs = 0L
+
+    private val heartbeatRunnable = Runnable { heartbeatCheck() }
+
+    @Volatile
+    private var highPriority = false
 
     // Connection attempt state, only touched on the main thread: a plain connectGatt() call
     // can hang forever or fail transiently with GATT status 133, so attempts are closed,
@@ -164,6 +196,173 @@ class BleClient(context: Context) : DisplayClient {
         stopScan()
         closeGatt()
         ioExecutor.shutdownNow()
+    }
+
+    // --- heartbeat & connection priority ---
+
+    /**
+     * Enables dead-link detection: after [intervalMs] without a write or notification, the
+     * GATT device-name characteristic is read. Any answer counts as alive; a failed or
+     * unanswered read closes the link so the activity's reconnect logic can restore it.
+     * This is the same read the Python library uses — unlike the old brightness ping it does
+     * not wake a screen that was switched off.
+     */
+    override fun setHeartbeatInterval(intervalMs: Long) {
+        heartbeatIntervalMs = intervalMs.coerceAtLeast(0L)
+        mainHandler.removeCallbacks(heartbeatRunnable)
+        if (heartbeatIntervalMs > 0 && isConnected) {
+            lastActivityMs = SystemClock.elapsedRealtime()
+            scheduleHeartbeat(heartbeatIntervalMs)
+        }
+    }
+
+    private fun scheduleHeartbeat(delayMs: Long) {
+        mainHandler.removeCallbacks(heartbeatRunnable)
+        if (delayMs > 0 && heartbeatIntervalMs > 0 && isConnected) {
+            mainHandler.postDelayed(heartbeatRunnable, delayMs)
+        }
+    }
+
+    /** Asks the stack for a faster connection interval while a live game renders. */
+    override fun setHighPriority(high: Boolean) {
+        highPriority = high
+        requestPriority(gatt, high)
+    }
+
+    private fun requestPriority(g: BluetoothGatt?, high: Boolean) {
+        if (g == null) return
+        try {
+            g.requestConnectionPriority(
+                if (high) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_BALANCED
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun markActivity() {
+        lastActivityMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun heartbeatCheck() {
+        if (isShutDown || heartbeatIntervalMs <= 0 || !isConnected) return
+        val silentFor = SystemClock.elapsedRealtime() - lastActivityMs
+        if (silentFor < heartbeatIntervalMs) {
+            scheduleHeartbeat(heartbeatIntervalMs - silentFor)
+            return
+        }
+        val queued = io {
+            if (isShutDown || heartbeatIntervalMs <= 0 || !isConnected) return@io
+            // An upload or command may have run while this task waited on the IO thread.
+            val silentNow = SystemClock.elapsedRealtime() - lastActivityMs
+            if (silentNow < heartbeatIntervalMs) {
+                scheduleHeartbeat(heartbeatIntervalMs - silentNow)
+                return@io
+            }
+            val client = gatt
+            val alive = client != null && readDeviceName(client)
+            if (alive) {
+                markActivity()
+                scheduleHeartbeat(heartbeatIntervalMs)
+            } else if (client != null && client === gatt && isConnected && heartbeatIntervalMs > 0) {
+                mainHandler.post {
+                    if (client === gatt && isConnected) {
+                        postStatus("Connection heartbeat failed — the display is not responding.")
+                        onLinkLost(BluetoothGatt.GATT_FAILURE)
+                    }
+                }
+            }
+        }
+        if (!queued) return
+    }
+
+    /** Reads the standard GATT device-name characteristic; any answer means the link is alive. */
+    private fun readDeviceName(g: BluetoothGatt): Boolean {
+        val nameChar = g.getService(GATT_SERVICE_UUID)?.getCharacteristic(DEVICE_NAME_UUID) ?: return false
+        val read = PendingRead()
+        pendingRead = read
+        return try {
+            if (!g.readCharacteristic(nameChar)) {
+                false
+            } else {
+                read.latch.await(HEARTBEAT_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS) && read.ok
+            }
+        } catch (_: Exception) {
+            false
+        } finally {
+            pendingRead = null
+        }
+    }
+
+    /**
+     * Measures acked write round trips on the connected display: a 1-pixel toggle and a
+     * 3-colour-group dummy frame (the Pong frame budget of GAME-RENDERING.md), once with the
+     * balanced connection priority and once with CONNECTION_PRIORITY_HIGH, then restores the
+     * game's priority. Blocking — call from [io]. Draws three test pixels on the panel
+     * (white/black at the top-left, cyan top-right, magenta bottom-right) and leaves them
+     * there. Returns a short report for the diagnostics log.
+     */
+    override fun runWriteBenchmark(rounds: Int): String {
+        val g = gatt
+        if (!isConnected || g == null) return "Benchmark failed: not connected."
+        val count = rounds.coerceIn(10, 200)
+        val perCommand = Protocol.graffitiPixelsPerCommand(blePacketSize)
+        val width = discoveredScreenSize?.width ?: 32
+        val height = discoveredScreenSize?.height ?: 32
+        val on = Protocol.graffitiCommands(255, 255, 255, listOf(0 to 0), perCommand).first()
+        val off = Protocol.graffitiCommands(0, 0, 0, listOf(0 to 0), perCommand).first()
+        val groups = listOf(
+            Protocol.graffitiCommands(0, 0, 0, listOf(0 to 0), perCommand).first(),
+            Protocol.graffitiCommands(0, 255, 255, listOf((width - 1).coerceAtLeast(0) to 0), perCommand).first(),
+            Protocol.graffitiCommands(255, 0, 255, listOf((width - 1).coerceAtLeast(0) to (height - 1).coerceAtLeast(0)), perCommand).first(),
+        )
+        val frames = (count / 4).coerceAtLeast(5)
+
+        fun measure(): String? {
+            val pixelStart = System.nanoTime()
+            var pixelWrites = 0
+            for (i in 0 until count) {
+                if (!writePacket(if (i % 2 == 0) on else off)) break
+                pixelWrites++
+            }
+            val pixelMs = (System.nanoTime() - pixelStart) / 1_000_000
+            if (pixelWrites == 0) return null
+            val frameStart = System.nanoTime()
+            var framesSent = 0
+            frameLoop@ for (i in 0 until frames) {
+                for (packet in groups) {
+                    if (!writePacket(packet)) break@frameLoop
+                }
+                framesSent++
+            }
+            val frameMs = (System.nanoTime() - frameStart) / 1_000_000
+            if (framesSent == 0) return null
+            val writesPerSec = pixelWrites * 1000.0 / pixelMs.coerceAtLeast(1)
+            val fps = framesSent * 1000.0 / frameMs.coerceAtLeast(1)
+            return "%.0f/s (%.1f ms) · frame %.1f fps".format(
+                Locale.US, writesPerSec, pixelMs.toDouble() / pixelWrites, fps,
+            )
+        }
+
+        requestPriority(g, false)
+        try {
+            Thread.sleep(300)
+        } catch (_: InterruptedException) {
+            return "Benchmark cancelled."
+        }
+        val balanced = measure() ?: return "Benchmark failed while measuring balanced priority — display lost?"
+        requestPriority(g, true)
+        try {
+            Thread.sleep(300)
+        } catch (_: InterruptedException) {
+            requestPriority(g, highPriority)
+            return "Benchmark cancelled."
+        }
+        val high = measure() ?: run {
+            requestPriority(g, highPriority)
+            return "Benchmark failed while measuring high priority — display lost?"
+        }
+        requestPriority(g, highPriority)
+        return "BLE benchmark ($count writes): balanced $balanced; high priority $high."
     }
 
     // --- scanning ---
@@ -347,6 +546,7 @@ class BleClient(context: Context) : DisplayClient {
 
         @Deprecated("Deprecated in API 33, kept for older Android versions")
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            markActivity()
             @Suppress("DEPRECATION")
             characteristic.value?.copyOf()?.let { notifications.offer(it) }
         }
@@ -356,7 +556,28 @@ class BleClient(context: Context) : DisplayClient {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
+            markActivity()
             notifications.offer(value.copyOf())
+        }
+
+        @Deprecated("Deprecated in API 33, kept for older Android versions")
+        override fun onCharacteristicRead(
+            g: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int,
+        ) {
+            markActivity()
+            if (g === gatt) pendingRead?.finish(status == BluetoothGatt.GATT_SUCCESS)
+        }
+
+        override fun onCharacteristicRead(
+            g: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+            status: Int,
+        ) {
+            markActivity()
+            if (g === gatt) pendingRead?.finish(status == BluetoothGatt.GATT_SUCCESS)
         }
 
         override fun onCharacteristicWrite(
@@ -435,6 +656,9 @@ class BleClient(context: Context) : DisplayClient {
         mainHandler.removeCallbacks(connectTimeoutRunnable)
         val raw = g.device
         connectedDevice = raw
+        markActivity()
+        scheduleHeartbeat(heartbeatIntervalMs)
+        if (highPriority) requestPriority(g, true)
         postLinkState(scanning = false, connecting = false)
         val display = DisplayDevice(raw.address, bluetoothDeviceName(raw), raw)
         mainHandler.post { if (g === gatt) listener?.onConnected(display) }
@@ -469,6 +693,7 @@ class BleClient(context: Context) : DisplayClient {
         mainHandler.removeCallbacks(connectTimeoutRunnable)
         mainHandler.removeCallbacks(mtuTimeoutRunnable)
         mainHandler.removeCallbacks(reconnectRunnable)
+        mainHandler.removeCallbacks(heartbeatRunnable)
         val client = gatt
         gatt = null
         writeCharacteristic = null
@@ -476,6 +701,7 @@ class BleClient(context: Context) : DisplayClient {
         servicesReady = false
         notificationsRequested = false
         pendingWrite?.finish(false)
+        pendingRead?.finish(false)
         if (client != null) {
             try {
                 client.disconnect()
@@ -576,7 +802,9 @@ class BleClient(context: Context) : DisplayClient {
                 Thread.sleep(20)
                 started = startWrite(g, ch, packet)
             }
-            started && write.latch.await(5, TimeUnit.SECONDS) && write.ok
+            val ok = started && write.latch.await(5, TimeUnit.SECONDS) && write.ok
+            if (ok) markActivity()
+            ok
         } catch (e: InterruptedException) {
             throw e
         } catch (e: Exception) {
@@ -693,6 +921,10 @@ class BleClient(context: Context) : DisplayClient {
      * for the device's acknowledgement. A "finished" answer to an early chunk means the device
      * already has this exact data and the rest is skipped.
      *
+     * When a chunk is not acknowledged soon after its last write (the device drops a chunk
+     * whose packets arrived more than about a second apart, see docs/DEVICE-PROTOCOL.md) the
+     * whole chunk is sent again up to [UPLOAD_CHUNK_ATTEMPTS] times before giving up.
+     *
      * Cancelling only takes effect between chunks. The device reads a chunk by the length in its
      * header: cut short, it waits for the rest and swallows the start of the next upload.
      *
@@ -704,29 +936,46 @@ class BleClient(context: Context) : DisplayClient {
     ): Boolean {
         check(isConnected) { "Not connected" }
         chunks.forEachIndexed { index, packets ->
-            if (uploadCancelled) return false
-            notifications.clear()
-            for (packet in packets) {
-                if (!writePacket(packet)) {
-                    postStatus("Upload stopped while writing (chunk ${index + 1}/${chunks.size})")
-                    return false
+            var acknowledged = false
+            var attempts = 0
+            while (!acknowledged) {
+                if (uploadCancelled) return false
+                attempts++
+                notifications.clear()
+                for (packet in packets) {
+                    if (!writePacket(packet)) {
+                        postStatus("Upload stopped while writing (chunk ${index + 1}/${chunks.size})")
+                        return false
+                    }
+                    Thread.sleep(20) // pacing of the official app between BLE packets
                 }
-                Thread.sleep(20) // pacing of the official app between BLE packets
-            }
-            val ackBytes = awaitNotification(5000) { Protocol.parseUploadNotification(it) != null }
-            when (Protocol.parseUploadNotification(ackBytes ?: ByteArray(0))) {
-                Protocol.UploadStatus.NEXT -> onProgress?.invoke(index + 1, chunks.size)
-                Protocol.UploadStatus.FINISHED -> {
-                    onProgress?.invoke(chunks.size, chunks.size)
-                    return true
+                val ackBytes = awaitNotification(UPLOAD_CHUNK_ACK_TIMEOUT_MS) {
+                    Protocol.parseUploadNotification(it) != null
                 }
-                Protocol.UploadStatus.ERROR -> {
-                    postStatus("The display refused chunk ${index + 1}/${chunks.size} (not enough space?)")
-                    return false
-                }
-                null -> {
-                    postStatus("No answer to chunk ${index + 1}/${chunks.size} within 5 s")
-                    return false
+                when (Protocol.parseUploadNotification(ackBytes ?: ByteArray(0))) {
+                    Protocol.UploadStatus.NEXT -> {
+                        onProgress?.invoke(index + 1, chunks.size)
+                        acknowledged = true
+                    }
+                    Protocol.UploadStatus.FINISHED -> {
+                        onProgress?.invoke(chunks.size, chunks.size)
+                        return true
+                    }
+                    Protocol.UploadStatus.ERROR -> {
+                        postStatus("The display refused chunk ${index + 1}/${chunks.size} (not enough space?)")
+                        return false
+                    }
+                    null -> {
+                        if (attempts < UPLOAD_CHUNK_ATTEMPTS) {
+                            postStatus("No answer to chunk ${index + 1}/${chunks.size} — sending it again.")
+                        } else {
+                            postStatus(
+                                "No answer to chunk ${index + 1}/${chunks.size} after $attempts tries " +
+                                    "(${UPLOAD_CHUNK_ACK_TIMEOUT_MS / 1000} s each)."
+                            )
+                            return false
+                        }
+                    }
                 }
             }
         }
@@ -747,12 +996,19 @@ class BleClient(context: Context) : DisplayClient {
         val NOTIFY_UUID: UUID = UUID.fromString("0000fa03-0000-1000-8000-00805f9b34fb")
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
+        /** Standard GAP service and Device Name characteristic used by the heartbeat read. */
+        private val GATT_SERVICE_UUID: UUID = UUID.fromString("00001800-0000-1000-8000-00805f9b34fb")
+        private val DEVICE_NAME_UUID: UUID = UUID.fromString("00002a00-0000-1000-8000-00805f9b34fb")
+
         const val DEVICE_NAME_PREFIX = "IDM-"
 
         private const val SCAN_TIMEOUT_MS = 30000L
         private const val CONNECT_TIMEOUT_MS = 15000L
         private const val MTU_TIMEOUT_MS = 3000L
         private const val MAX_CONNECT_ATTEMPTS = 2
+        private const val HEARTBEAT_READ_TIMEOUT_MS = 3000L
+        private const val UPLOAD_CHUNK_ACK_TIMEOUT_MS = 1500L
+        private const val UPLOAD_CHUNK_ATTEMPTS = 3
         // BluetoothLeScanner.ScanCallback failure codes (android.bluetooth.le.ScanCallback)
         private const val SCAN_FAILED_ALREADY_STARTED = 1
         private const val SCAN_FAILED_REGISTRATION_FAILED = 2

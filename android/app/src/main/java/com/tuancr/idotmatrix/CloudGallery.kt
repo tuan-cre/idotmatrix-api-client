@@ -78,7 +78,7 @@ object CloudGallery {
     // --- signing / encryption (mirrors the Python helpers) ---
 
     /** Java-URLEncoder-compatible encoding, but `&`, `=` and `?` stay as they are. */
-    private fun urlEncode(text: String): String {
+    internal fun urlEncode(text: String): String {
         val sb = StringBuilder()
         for (byte in text.toByteArray(Charsets.UTF_8)) {
             val b = byte.toInt() and 0xFF
@@ -94,10 +94,10 @@ object CloudGallery {
         return sb.toString()
     }
 
-    private fun queryString(params: Map<String, String>): String =
+    internal fun queryString(params: Map<String, String>): String =
         params.entries.sortedBy { it.key }.joinToString("&") { "${it.key}=${it.value}" }
 
-    private fun aesCrypt(data: ByteArray, encrypt: Boolean): ByteArray {
+    internal fun aesCrypt(data: ByteArray, encrypt: Boolean): ByteArray {
         val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
         val keySpec = SecretKeySpec(KEY.toByteArray(Charsets.UTF_8), "AES")
         val ivSpec = IvParameterSpec(IV.toByteArray(Charsets.US_ASCII))
@@ -105,11 +105,11 @@ object CloudGallery {
         return cipher.doFinal(data)
     }
 
-    private fun md5Hex(data: ByteArray): String =
+    internal fun md5Hex(data: ByteArray): String =
         MessageDigest.getInstance("MD5").digest(data)
             .joinToString("") { String.format("%02x", it.toInt() and 0xFF) }
 
-    private fun buildRequest(params: Map<String, String>, timestamp: String, nonce: String): Pair<String, ByteArray> {
+    internal fun buildRequest(params: Map<String, String>, timestamp: String, nonce: String): Pair<String, ByteArray> {
         val signed = params + mapOf("random" to nonce, "timestamp" to timestamp, "app_key" to KEY)
         val sign = md5Hex(urlEncode(queryString(signed)).toByteArray(Charsets.UTF_8))
         val bodyText = Base64.getEncoder().encodeToString(

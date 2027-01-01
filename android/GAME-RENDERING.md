@@ -95,7 +95,18 @@ Frame-budget formula (acked, Linux): `fps ≈ 1000 / (30 ms × groups)`.
 Android's connection interval may differ from BlueZ's — **measure on the
 phone**: run a 1-pixel toggle benchmark with `writePacket` and count/sec,
 and A/B `BluetoothGatt.requestConnectionPriority(CONNECTION_PRIORITY_HIGH)`
-(unused today) before trusting the 30 ms figure.
+before trusting the 30 ms figure.
+
+**Android implementation (v0.9.5):** Snake, Pong and Tetris now request
+`CONNECTION_PRIORITY_HIGH` while a game is running and restore
+`CONNECTION_PRIORITY_BALANCED` when it stops. For measurements, Settings →
+Maintenance → Diagnostics has a **BLE benchmark** button: it runs 40 acked
+1-pixel toggles and 3-group dummy frames once at balanced priority and once at
+high priority, then restores the current game priority and shows ops/s,
+ms/write and frame fps. It needs a connected real display (demo mode has no
+radio) and leaves three test pixels on the panel (black/white top-left, cyan
+top-right, magenta bottom-right). Android numbers are **pending a real-phone
+run** — do not assume the Linux 30 ms figure.
 
 Unacked writes (`WRITE_TYPE_NO_RESPONSE`) accept instantly and *might*
 render faster, but drops are invisible and the rendered ceiling is
@@ -182,12 +193,23 @@ Avoid: smooth analog physics and anything needing >15 fps.
 
 ## Verification checklist for the Android implementation
 
+Status as of v0.9.5 (2026-12-31): items 1, 2 and 5 have code/tooling in place;
+the real-phone run is still pending.
+
 1. 1-pixel toggle benchmark via `writePacket`: ops/sec (acked ceiling).
+   **Tool ready:** Maintenance → BLE benchmark reports this. **Result: pending.**
 2. 3-group dummy frame benchmark: fps; compare with `CONNECTION_PRIORITY_HIGH`.
+   **Tool ready:** the same benchmark reports balanced vs high priority.
+   **Result: pending.**
 3. Playable Pong/Snake at 1-px-per-tick movement; input latency feel.
+   **Still to test on the phone** (Linux/BlueZ numbers above only).
 4. MTU cap: 252 px/command at MTU 512; full command ≤ negotiated MTU.
+   **Still to test on the phone** (protocol vectors cover packet sizes).
 5. Disconnect mid-frame → reconnect → full redraw resyncs cleanly.
+   **Implemented:** `LiveFrameState` discards the baseline on a failed frame
+   or disconnect, so the next frame is a full-frame diff (and a fresh game
+   clears first). **Still to watch on hardware.**
 6. Other panel sizes (16×16, 64×64, 24×48): coordinates and layouts scale
-   by `screen_size`, no hardcoded 32.
+   by `screen_size`, no hardcoded 32. **Still to test on hardware.**
 7. Unacked variant (optional): paced, rendered-fps verified on screen,
-   not just submitted count.
+   not just submitted count. **Not implemented.**

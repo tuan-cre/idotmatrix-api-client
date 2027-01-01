@@ -42,8 +42,14 @@ thread.
 ## Implemented (stock-app parity skeleton)
 
 - BLE scan (`IDM-…`), connect, MTU negotiation, notification/ack handling,
-  4096-byte-chunk uploads that wait for each chunk acknowledgement
-- Device info (firmware, screen type) + clock sync via the set-time reply
+  4096-byte-chunk uploads that wait for each chunk acknowledgement and retry a
+  chunk up to 3 times (1.5 s per try, cancel between chunks)
+- Dead-link heartbeat (Settings → Connection, Off/10/20/30/60 s, default 20 s):
+  after silence it reads the standard GATT device-name characteristic (`0x2A00`)
+  — never the brightness ping — and drops a dead link for auto-reconnect
+- Device info (firmware, screen type) + clock sync via the set-time reply; a
+  password-protected panel is shown read-only with a warning and sends disabled
+  until the password verify flow exists
 - Brightness, power, flip, freeze, reset, eco mode
 - Clock styles (with date / 24h flags), countdown, chronograph, scoreboard
 - Fullscreen color, the 7 effects
@@ -57,14 +63,17 @@ thread.
   the 5 "level" scenes (dancer, heart, bars, face, lips) or 16 FFT frequency
   bands for the 5 "spectrum" scenes (center bars, row colors, pulsing heart,
   center spectrum, top+bottom bars), like the stock app's visualizer. The Rhythm
-  tab picks the scene and shows a live spectrum preview
+  tab picks the scene and shows a live spectrum preview; the chosen phone
+  scene and the panel's own mic scene/sensitivity are remembered across launches
 - My material library: pictures/GIFs picked from the file picker (**multiple
   at once** — every selection lands in the library, the first loads into the
   editor), downloaded from the cloud, and drawings saved from the editor are
   remembered in the app's own folder (no storage permission needed) and can
   be reused or deleted there; music files are remembered in its `audio` subfolder
 - Pictures: fit/fill/stretch, pixel-art scaling, raw-RGB or PNG upload,
-  "show now" or store into the 12 device slots; slot clearing. Slots that
+  "show now" or store into the 12 device slots; storing asks for the slot
+  display time (5–600 s, remembered; applies to pictures, GIFs and cloud
+  animations); slot clearing. Slots that
   hold a stored item show it full-bleed on the Slots screen (number as a
   corner badge) — the app remembers what it stored in each slot (the panel
   cannot be asked), so items stored **before** version 0.7.6 or by the
@@ -87,7 +96,9 @@ thread.
   boot showing content, so it starts "on"); the panel cannot report its
   actual state
 - Alarms: picture/GIF behind the 24-byte alarm header, weekday repeats,
-  ring duration and buzzer; disabling an alarm
+  ring duration and buzzer; disabling an alarm; the whole form (slot, time,
+  weekdays, ring duration, buzzer) and the set of slots configured from this
+  app are remembered
 - Cloud gallery: the vendor's animation list (signed/encrypted API, rate
   limited), shown as a 3-column grid of live GIF preview thumbnails as soon as
   the page loads. Previews fill their tiles and carry a faint pixel grid aligned
@@ -103,8 +114,12 @@ thread.
   app), and the canvas stores raw colors so the color balancing re-tints it
 - Reliability: the connection setup runs one Bluetooth operation at a time,
   failed writes are reported, cancelling an upload stops between two chunks (a
-  chunk cut short makes the device swallow the next upload), and with "Reconnect
-  automatically" on, a lost connection is re-established with growing pauses
+  chunk cut short makes the device swallow the next upload), unacknowledged
+  chunks are retried, a dead link is detected by the GATT heartbeat, and with
+  "Reconnect automatically" on, a lost connection is re-established with
+  growing pauses. Live games request a HIGH connection priority and restore
+  balanced when stopped; Settings → Maintenance has a BLE benchmark (1-pixel
+  ops/s and 3-group frame fps, balanced vs high priority) for real phones
 - Color balancing applies live: previews, the graffiti canvas and the last
   picture/GIF/drawing sent to the panel re-render (and re-send) the moment a
   slider changes — no re-picking needed
@@ -136,6 +151,9 @@ emulator, a spare phone, or for UI work without a panel nearby.
   progress and respect the Cancel button. No Bluetooth permission is needed.
 - Packet building, image/GIF conversion, colour correction and every screen are still
   the real code — only the BLE transport and device replies are simulated.
+- Settings → Maintenance → "Simulate drop" (demo mode only) drops the simulated
+  link as if the panel vanished; demo mode reconnects itself after 1 s so the
+  heartbeat/reconnect UI path can be exercised without hardware.
 - For automation, launch straight into demo mode (it connects automatically):
 
   ```sh
@@ -176,8 +194,10 @@ and `--index N` on `tap` when several nodes match. Screenshots land in
 
 ### Unit tests
 
-`./gradlew testDebugUnitTest lintDebug` (also run by CI) covers the protocol, the GIF codec,
-the spectrum and the caches. The expected bytes in `app/src/test/resources/protocol_vectors.txt`
+`./gradlew testDebugUnitTest lintDebug` (also run by CI) covers the protocol (including
+upload display-time headers), the GIF codec, the games and frame diff/resync state, image
+placement/RGB conversion, text cell packing, cloud signing/decryption vectors, the spectrum
+and the caches. The expected bytes in `app/src/test/resources/protocol_vectors.txt`
 come from the Python library; `tools/protocol_vectors.py` writes them again after a protocol change.
 
 ## Next phases

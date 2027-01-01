@@ -173,3 +173,45 @@ object GameDiff {
         return groups
     }
 }
+
+/**
+ * Tracks what the panel is known to show during a live game.
+ *
+ * - Fresh game / after leaving: [begin] asks for a fullscreen clear and diffs against black.
+ * - A fully acknowledged frame becomes [previous]; the next frame is only its diff.
+ * - A failed or dropped frame discards [previous] without a clear, so the next
+ *   [GameDiff.diff] gets a null baseline and resends the whole frame (resync).
+ */
+class LiveFrameState {
+    data class Plan(val clear: Boolean, val baseline: IntArray?)
+
+    var previous: IntArray? = null
+        private set
+    var clearPending: Boolean = true
+        private set
+    var everSent: Boolean = false
+        private set
+
+    fun reset() {
+        previous = null
+        clearPending = true
+        everSent = false
+    }
+
+    fun begin(frameSize: Int, black: Int): Plan {
+        val clear = clearPending && previous == null
+        val baseline = previous ?: if (clear) IntArray(frameSize) { black } else null
+        return Plan(clear, baseline)
+    }
+
+    fun onSent(frame: IntArray) {
+        previous = frame
+        clearPending = false
+        everSent = true
+    }
+
+    fun onFailed() {
+        previous = null
+        clearPending = false
+    }
+}
