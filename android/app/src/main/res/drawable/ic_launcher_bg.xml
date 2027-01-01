@@ -4,11 +4,17 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- soft sky field -->
     <path
-        android:fillColor="#CBE2FC"
+        android:fillColor="#D7EAFF"
         android:pathData="M0,0 h108 v108 h-108 z" />
+    <!-- faint pixel confetti for depth -->
     <path
-        android:fillColor="#E7F3FF"
-        android:fillAlpha="0.8"
-        android:pathData="M18,20 h22 v7 h-22 z M24,14 h10 v6 h-10 z M74,68 h20 v7 h-20 z M80,62 h8 v6 h-8 z" />
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.55"
+        android:pathData="M14,18 h10 v10 h-10 z M86,26 h8 v8 h-8 z M20,80 h7 v7 h-7 z M80,78 h12 v12 h-12 z M48,12 h6 v6 h-6 z" />
+    <path
+        android:fillColor="#B7D8FF"
+        android:fillAlpha="0.7"
+        android:pathData="M26,30 h7 v7 h-7 z M76,54 h8 v8 h-8 z M14,60 h6 v6 h-6 z M88,68 h6 v6 h-6 z" />
 </vector>

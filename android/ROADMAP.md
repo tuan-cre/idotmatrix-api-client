@@ -1,4 +1,4 @@
-# iDotMatrix Studio — Roadmap after 0.9.4
+# PixelLab — Roadmap after 0.9.4
 
 _Written 2026-12-31 on `android-app`, after v0.9.4 (versionCode 33)._
 This is a living document: tick items, move them between releases, and keep

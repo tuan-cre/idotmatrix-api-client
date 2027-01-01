@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live-test helper for iDotMatrix Studio (the Android app in ../app).
+"""Live-test helper for PixelLab (the Android app in ../app).
 
 Boots a headless Android emulator, builds/installs the debug APK, launches the app
 in demo-display mode (no physical BLE display needed) and lets an agent or developer
@@ -565,7 +565,7 @@ def cmd_logcat(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Live-test helper for iDotMatrix Studio (headless emulator + adb)")
+    parser = argparse.ArgumentParser(description="Live-test helper for PixelLab (headless emulator + adb)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("setup", help="install emulator/system image and create the AVD").set_defaults(fn=cmd_setup)

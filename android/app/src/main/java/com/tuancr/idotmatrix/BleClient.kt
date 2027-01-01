@@ -380,7 +380,7 @@ class BleClient(context: Context) : DisplayClient {
             postStatus(
                 if (foundAny) "Scan finished — tap your display to connect."
                 else "No display found in 30 s. Check: panel powered on and nearby, Nearby devices permission " +
-                    "allowed (Settings > Apps > iDotMatrix Studio > Permissions), Bluetooth on. " +
+                    "allowed (Settings > Apps > PixelLab > Permissions), Bluetooth on. " +
                     "On Android 11 and older the system Location toggle must also be on."
             )
         }

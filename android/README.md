@@ -1,4 +1,4 @@
-# iDotMatrix Studio (Android)
+# PixelLab (Android)
 
 An Android app for iDotMatrix BLE pixel displays, built to match the official
 `com.tech.idotmatrix` app and go further. The wire protocol, command payloads and

@@ -5,23 +5,24 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- soft glass card -->
-    <path
-        android:fillColor="#F8FBFF"
-        android:fillAlpha="0.96"
-        android:pathData="M33,28 h42 a10,10 0 0 1 10,10 v32 a10,10 0 0 1 -10,10 h-42 a10,10 0 0 1 -10,-10 v-32 a10,10 0 0 1 10,-10 z" />
-    <!-- display screen -->
+    <!-- LED panel tile -->
     <path
         android:fillColor="#2D6DD6"
-        android:pathData="M38,36 h32 a6,6 0 0 1 6,6 v24 a6,6 0 0 1 -6,6 h-32 a6,6 0 0 1 -6,-6 v-24 a6,6 0 0 1 6,-6 z" />
-    <!-- LED dots -->
-    <path android:fillColor="#FFFFFF" android:pathData="M43,43 h5 v5 h-5 z M51,43 h5 v5 h-5 z M59,43 h5 v5 h-5 z" />
-    <path android:fillColor="#D6EBFF" android:pathData="M43,51 h5 v5 h-5 z M59,51 h5 v5 h-5 z" />
-    <path android:fillColor="#FFFFFF" android:pathData="M51,51 h5 v5 h-5 z" />
-    <path android:fillColor="#D6EBFF" android:pathData="M43,59 h5 v5 h-5 z M51,59 h5 v5 h-5 z M59,59 h5 v5 h-5 z" />
-    <!-- subtle highlight -->
+        android:pathData="M40,23 h28 a17,17 0 0 1 17,17 v28 a17,17 0 0 1 -17,17 h-28 a17,17 0 0 1 -17,-17 v-28 a17,17 0 0 1 17,-17 z" />
+    <!-- glass highlight -->
     <path
         android:fillColor="#FFFFFF"
-        android:fillAlpha="0.35"
-        android:pathData="M33,28 h42 a10,10 0 0 1 10,10 v5 h-62 v-5 a10,10 0 0 1 10,-10 z" />
+        android:fillAlpha="0.14"
+        android:pathData="M40,23 h28 a17,17 0 0 1 17,17 v7 h-62 v-7 a17,17 0 0 1 17,-17 z" />
+
+    <!-- dim LED matrix dots (5x5 grid, 6dp squares, 4dp gaps) -->
+    <path
+        android:fillColor="#9BC1FB"
+        android:fillAlpha="0.45"
+        android:pathData="M71,31 h6 v6 h-6 z M41,41 h6 v6 h-6 z M51,41 h6 v6 h-6 z M71,41 h6 v6 h-6 z M71,51 h6 v6 h-6 z M41,61 h6 v6 h-6 z M51,61 h6 v6 h-6 z M61,61 h6 v6 h-6 z M71,61 h6 v6 h-6 z M41,71 h6 v6 h-6 z M51,71 h6 v6 h-6 z M61,71 h6 v6 h-6 z M71,71 h6 v6 h-6 z" />
+
+    <!-- lit pixels forming a P -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M31,31 h6 v6 h-6 z M41,31 h6 v6 h-6 z M51,31 h6 v6 h-6 z M61,31 h6 v6 h-6 z M31,41 h6 v6 h-6 z M61,41 h6 v6 h-6 z M31,51 h6 v6 h-6 z M41,51 h6 v6 h-6 z M51,51 h6 v6 h-6 z M61,51 h6 v6 h-6 z M31,61 h6 v6 h-6 z M31,71 h6 v6 h-6 z" />
 </vector>

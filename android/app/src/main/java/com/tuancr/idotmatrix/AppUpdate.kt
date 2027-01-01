@@ -23,7 +23,7 @@ object AppUpdate {
 
     private const val API_URL =
         "https://api.github.com/repos/tuan-cre/idotmatrix-api-client/releases/latest"
-    private const val USER_AGENT = "iDotMatrix-Studio-Android"
+    private const val USER_AGENT = "PixelLab-Android"
     private const val TIMEOUT_MS = 15000
     private const val MAX_APK_BYTES = 200L * 1024 * 1024
 

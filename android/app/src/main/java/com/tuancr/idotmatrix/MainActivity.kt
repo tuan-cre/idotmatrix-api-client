@@ -659,7 +659,7 @@ class MainActivity : Activity() {
             ).apply { rightMargin = PixelTheme.dp(this@MainActivity, 4) }
         }
         header.addView(backButtonView)
-        headerTitleView = pixelText(this, "iDotMatrix Studio", 20f, PixelTheme.TEXT, bold = true).apply {
+        headerTitleView = pixelText(this, "PixelLab", 20f, PixelTheme.TEXT, bold = true).apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -1170,7 +1170,7 @@ class MainActivity : Activity() {
     }
 
     private fun screenTitle(id: String): String = when (id) {
-        SCREEN_HOME -> "iDotMatrix Studio"
+        SCREEN_HOME -> "PixelLab"
         SCREEN_MODEL -> if (modelSubtab == MODEL_SUBTAB_CLOUD) "Cloud Gallery" else "My Material"
         SCREEN_RHYTHM -> "Rhythm"
         SCREEN_GAMES -> "Games"
@@ -1188,7 +1188,7 @@ class MainActivity : Activity() {
         SCREEN_ALARMS -> "Alarms"
         SCREEN_SLOTS -> "Device Slots"
         SCREEN_MAINTENANCE -> "Cache & Diagnostics"
-        else -> "iDotMatrix Studio"
+        else -> "PixelLab"
     }
 
     // ------------------------------------------------------------------ status & progress
@@ -4424,7 +4424,7 @@ class MainActivity : Activity() {
         updateCheckButton = stackedButton(updatesCard, this, "Check for updates", fill = PixelTheme.GREEN_DARK, snow = false) {
             checkForAppUpdate(silent = false)
         }
-        updatesCard.addView(pixelLabel(this, "iDotMatrix Studio $appVersion · GPL-3.0 · Android port of the Python library."))
+        updatesCard.addView(pixelLabel(this, "PixelLab $appVersion · GPL-3.0 · Android port of the Python library."))
         return scroll
     }
 
@@ -5207,7 +5207,7 @@ class MainActivity : Activity() {
                 if (denied) {
                     pendingScan = false
                     pendingReconnect = null
-                    setStatus("Permission denied — enable Nearby devices in Settings > Apps > iDotMatrix Studio > Permissions, then tap Scan.")
+                    setStatus("Permission denied — enable Nearby devices in Settings > Apps > PixelLab > Permissions, then tap Scan.")
                 } else {
                     setStatus("Permissions granted.")
                     if (pendingScan) {
