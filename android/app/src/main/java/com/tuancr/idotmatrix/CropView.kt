@@ -28,6 +28,14 @@ class CropView(context: Context) : View(context) {
             invalidate()
         }
 
+    /** Fixed aspect ratio while dragging corners; [ImageConverter.CropAspect.FREE] enables edges and free resize. */
+    var aspect: ImageConverter.CropAspect = ImageConverter.CropAspect.SQUARE
+        set(value) {
+            field = value
+            updateContentDescription()
+            invalidate()
+        }
+
     var onCropChanged: ((ImageConverter.CropRect) -> Unit)? = null
 
     private enum class Mode {
@@ -67,7 +75,15 @@ class CropView(context: Context) : View(context) {
     init {
         isClickable = true
         isFocusable = true
-        contentDescription = "Crop area. Drag corners or edges to resize, drag inside to move."
+        updateContentDescription()
+    }
+
+    private fun updateContentDescription() {
+        contentDescription = if (aspect.ratio == null) {
+            "Crop area, free ratio. Drag corners or edges to resize, drag inside to move."
+        } else {
+            "Crop area, ${aspect.label}. Drag corners to resize, drag inside to move."
+        }
     }
 
     fun setSource(bitmap: Bitmap?) {
@@ -115,14 +131,24 @@ class CropView(context: Context) : View(context) {
         if (nearest != null && hypot(x - nearest.second, y - nearest.third) <= cornerReach) {
             return nearest.first
         }
-        val withinY = y in cs.top..cs.bottom
-        val withinX = x in cs.left..cs.right
-        if (withinY && abs(x - cs.left) <= edgeReach) return Mode.LEFT
-        if (withinY && abs(x - cs.right) <= edgeReach) return Mode.RIGHT
-        if (withinX && abs(y - cs.top) <= edgeReach) return Mode.TOP
-        if (withinX && abs(y - cs.bottom) <= edgeReach) return Mode.BOTTOM
+        if (aspect.ratio == null) {
+            val withinY = y in cs.top..cs.bottom
+            val withinX = x in cs.left..cs.right
+            if (withinY && abs(x - cs.left) <= edgeReach) return Mode.LEFT
+            if (withinY && abs(x - cs.right) <= edgeReach) return Mode.RIGHT
+            if (withinX && abs(y - cs.top) <= edgeReach) return Mode.TOP
+            if (withinX && abs(y - cs.bottom) <= edgeReach) return Mode.BOTTOM
+        }
         if (cs.contains(x, y)) return Mode.MOVE
         return null
+    }
+
+    private fun cornerOf(mode: Mode): ImageConverter.CropCorner? = when (mode) {
+        Mode.TOP_LEFT -> ImageConverter.CropCorner.TOP_LEFT
+        Mode.TOP_RIGHT -> ImageConverter.CropCorner.TOP_RIGHT
+        Mode.BOTTOM_LEFT -> ImageConverter.CropCorner.BOTTOM_LEFT
+        Mode.BOTTOM_RIGHT -> ImageConverter.CropCorner.BOTTOM_RIGHT
+        else -> null
     }
 
     private fun dragCrop(mode: Mode, start: ImageConverter.CropRect, dx: Float, dy: Float): ImageConverter.CropRect {
@@ -173,7 +199,20 @@ class CropView(context: Context) : View(context) {
                 val mode = dragMode ?: return false
                 val dx = (event.x - downX) / imageRect.width()
                 val dy = (event.y - downY) / imageRect.height()
-                val next = dragCrop(mode, downCrop, dx, dy)
+                val corner = cornerOf(mode)
+                val bmp = source
+                val next = if (corner != null && aspect.ratio != null && bmp != null) {
+                    downCrop.resizedWithAspect(
+                        corner,
+                        dx * bmp.width,
+                        dy * bmp.height,
+                        bmp.width,
+                        bmp.height,
+                        aspect,
+                    )
+                } else {
+                    dragCrop(mode, downCrop, dx, dy)
+                }
                 if (next != crop) {
                     crop = next
                     onCropChanged?.invoke(next)
@@ -236,15 +275,17 @@ class CropView(context: Context) : View(context) {
             canvas.drawCircle(x, y, cornerR, handlePaint)
             canvas.drawCircle(x, y, cornerR, handleRingPaint)
         }
-        val midPoints = listOf(
-            (cs.left + cs.right) / 2f to cs.top,
-            (cs.left + cs.right) / 2f to cs.bottom,
-            cs.left to (cs.top + cs.bottom) / 2f,
-            cs.right to (cs.top + cs.bottom) / 2f,
-        )
-        for ((x, y) in midPoints) {
-            canvas.drawCircle(x, y, edgeR, handlePaint)
-            canvas.drawCircle(x, y, edgeR, handleRingPaint)
+        if (aspect.ratio == null) {
+            val midPoints = listOf(
+                (cs.left + cs.right) / 2f to cs.top,
+                (cs.left + cs.right) / 2f to cs.bottom,
+                cs.left to (cs.top + cs.bottom) / 2f,
+                cs.right to (cs.top + cs.bottom) / 2f,
+            )
+            for ((x, y) in midPoints) {
+                canvas.drawCircle(x, y, edgeR, handlePaint)
+                canvas.drawCircle(x, y, edgeR, handleRingPaint)
+            }
         }
     }
 }

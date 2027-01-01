@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import java.io.ByteArrayOutputStream
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -47,10 +48,112 @@ object ImageConverter {
             return PixelRect(l, t, r, b)
         }
 
+        /** Largest crop centred as close as possible to this crop's centre with [aspect]'s pixel ratio. */
+        fun fittedToAspect(aspect: CropAspect, sourceWidth: Int, sourceHeight: Int): CropRect {
+            require(sourceWidth > 0 && sourceHeight > 0) { "sizes must be positive" }
+            val ratio = aspect.ratio ?: return normalized()
+            val imageRatio = sourceWidth.toFloat() / sourceHeight
+            val w: Float
+            val h: Float
+            if (imageRatio >= ratio) {
+                h = 1f
+                w = (ratio * sourceHeight / sourceWidth).coerceIn(1e-6f, 1f)
+            } else {
+                w = 1f
+                h = (sourceWidth / ratio / sourceHeight).coerceIn(1e-6f, 1f)
+            }
+            val c = normalized()
+            val cx = (c.left + c.right) / 2f
+            val cy = (c.top + c.bottom) / 2f
+            val l = (cx - w / 2f).coerceIn(0f, 1f - w)
+            val t = (cy - h / 2f).coerceIn(0f, 1f - h)
+            return CropRect(l, t, l + w, t + h)
+        }
+
+        /**
+         * Resize by [corner] to keep [aspect]'s pixel ratio, anchored on the opposite corner.
+         * [dragXPixels]/[dragYPixels] are the pointer movement in source pixels.
+         */
+        fun resizedWithAspect(
+            corner: CropCorner,
+            dragXPixels: Float,
+            dragYPixels: Float,
+            sourceWidth: Int,
+            sourceHeight: Int,
+            aspect: CropAspect,
+        ): CropRect {
+            require(sourceWidth > 0 && sourceHeight > 0) { "sizes must be positive" }
+            val ratio = aspect.ratio ?: return normalized()
+            val c = normalized()
+            val l = c.left * sourceWidth
+            val t = c.top * sourceHeight
+            val r = c.right * sourceWidth
+            val b = c.bottom * sourceHeight
+            val anchorX = if (corner == CropCorner.TOP_LEFT || corner == CropCorner.BOTTOM_LEFT) r else l
+            val anchorY = if (corner == CropCorner.TOP_LEFT || corner == CropCorner.TOP_RIGHT) b else t
+            val sx = if (corner == CropCorner.TOP_LEFT || corner == CropCorner.BOTTOM_LEFT) -1f else 1f
+            val sy = if (corner == CropCorner.TOP_LEFT || corner == CropCorner.TOP_RIGHT) -1f else 1f
+            val signedW = dragXPixels * sx
+            val signedH = dragYPixels * sy
+            // Follow whichever axis the finger moved most, then derive the other from the ratio.
+            val desiredW = if (abs(signedW) >= abs(signedH * ratio)) {
+                (r - l) + signedW
+            } else {
+                ((b - t) + signedH) * ratio
+            }
+            val availW = if (sx > 0f) sourceWidth - anchorX else anchorX
+            val availH = if (sy > 0f) sourceHeight - anchorY else anchorY
+            val maxW = minOf(availW, availH * ratio).coerceAtLeast(1f)
+            val minW = minOf(
+                maxW,
+                maxOf(MIN_CROP_FRACTION * sourceWidth, MIN_CROP_FRACTION * sourceHeight * ratio, 1f),
+            )
+            val newW = desiredW.coerceIn(minW, maxW)
+            val newH = newW / ratio
+            val draggedX = anchorX + sx * newW
+            val draggedY = anchorY + sy * newH
+            return CropRect(
+                minOf(anchorX, draggedX) / sourceWidth,
+                minOf(anchorY, draggedY) / sourceHeight,
+                maxOf(anchorX, draggedX) / sourceWidth,
+                maxOf(anchorY, draggedY) / sourceHeight,
+            ).normalized()
+        }
+
         companion object {
+            const val MIN_CROP_FRACTION = 0.05f
             val FULL = CropRect(0f, 0f, 1f, 1f)
         }
     }
+
+    /** Aspect-ratio presets offered by the crop dialog; [ratio] is pixel width / pixel height. */
+    enum class CropAspect(val label: String, val ratio: Float?) {
+        FREE("Free", null),
+        SQUARE("1:1", 1f),
+        FOUR_THREE("4:3", 4f / 3f),
+        THREE_FOUR("3:4", 3f / 4f),
+        SIXTEEN_NINE("16:9", 16f / 9f),
+        NINE_SIXTEEN("9:16", 9f / 16f);
+
+        companion object {
+            /** True when [crop]'s selected pixels already have [aspect]'s ratio (small rounding tolerance). */
+            fun matches(crop: CropRect, aspect: CropAspect, sourceWidth: Int, sourceHeight: Int): Boolean {
+                require(sourceWidth > 0 && sourceHeight > 0) { "sizes must be positive" }
+                val target = aspect.ratio ?: return true
+                val c = crop.normalized()
+                val w = (c.right - c.left) * sourceWidth
+                val h = (c.bottom - c.top) * sourceHeight
+                if (w <= 0f || h <= 0f) return false
+                return abs(w / h - target) <= 0.002f * target
+            }
+
+            /** The matching preset for [crop], or [FREE] when it has no fixed aspect ratio. */
+            fun match(crop: CropRect, sourceWidth: Int, sourceHeight: Int): CropAspect =
+                values().firstOrNull { it.ratio != null && matches(crop, it, sourceWidth, sourceHeight) } ?: FREE
+        }
+    }
+
+    enum class CropCorner { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT }
 
     data class PixelRect(val left: Int, val top: Int, val right: Int, val bottom: Int) {
         val width: Int get() = right - left

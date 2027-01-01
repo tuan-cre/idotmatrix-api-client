@@ -5736,34 +5736,77 @@ class MainActivity : Activity() {
             setStatus(if (isGif) "Choose a GIF first." else "Choose a picture first.")
             return
         }
-        val initial = if (isGif) gifCrop else picCrop
+        val initialStored = if (isGif) gifCrop else picCrop
+        val initialAspect = if (initialStored.isFull) {
+            ImageConverter.CropAspect.SQUARE
+        } else {
+            ImageConverter.CropAspect.match(initialStored, bitmap.width, bitmap.height)
+        }
+        val initialCrop = if (initialStored.isFull) {
+            ImageConverter.CropRect.FULL.fittedToAspect(initialAspect, bitmap.width, bitmap.height)
+        } else {
+            initialStored
+        }
+        var selectedAspect = initialAspect
         val panel = dialogPanel(
             if (isGif) "Crop GIF" else "Crop picture",
-            "Drag a corner or edge to choose the area; drag inside to move it. The crop is applied before scaling, colour balance and encoding.",
+            "Pick a ratio, drag corners to resize and drag inside the crop to move it. The crop is applied before scaling, colour balance and encoding.",
         )
         val view = CropView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 280),
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) }
-            contentDescription = if (isGif) "GIF crop area" else "Picture crop area"
             setSource(bitmap)
-            crop = initial
+            aspect = selectedAspect
+            crop = initialCrop
         }
         panel.addView(view)
         val sizeLabel = pixelLabel(this, "")
         panel.addView(sizeLabel)
         fun describe(c: ImageConverter.CropRect): String {
             val px = c.pixelRect(bitmap.width, bitmap.height)
-            return "Crop ${px.width}x${px.height} of ${bitmap.width}x${bitmap.height}"
+            return "Crop ${px.width}x${px.height} of ${bitmap.width}x${bitmap.height} · ${selectedAspect.label}"
         }
         sizeLabel.text = describe(view.crop)
         view.onCropChanged = { c -> sizeLabel.text = describe(c) }
 
+        val aspectOptions = ImageConverter.CropAspect.values().toList()
+        val aspectChips = mutableListOf<PixelChip>()
+        fun refreshAspectChips() {
+            refreshChips(aspectChips, aspectOptions.indexOf(selectedAspect))
+        }
+        fun selectAspect(option: ImageConverter.CropAspect) {
+            selectedAspect = option
+            view.aspect = option
+            if (option.ratio != null) {
+                view.crop = view.crop.fittedToAspect(option, bitmap.width, bitmap.height)
+            }
+            sizeLabel.text = describe(view.crop)
+            refreshAspectChips()
+        }
+        panel.addView(pixelBody(this, "Aspect ratio", 12f, PixelTheme.TEXT_MUTED).apply {
+            setPadding(0, PixelTheme.dp(this@MainActivity, 10), 0, 0)
+        })
+        val firstAspectRow = horizontalRow(this, 4)
+        val secondAspectRow = horizontalRow(this, 2)
+        for ((index, option) in aspectOptions.withIndex()) {
+            val chip = PixelChip(this, option.label) { selectAspect(option) }
+            aspectChips.add(chip)
+            (if (index < 3) firstAspectRow else secondAspectRow).addView(chip)
+        }
+        panel.addView(firstAspectRow)
+        panel.addView(secondAspectRow)
+        refreshAspectChips()
+
         val row = horizontalRow(this, 6)
         panel.addView(row)
         stackedButton(row, this, "Reset", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
-            view.crop = ImageConverter.CropRect.FULL
-            sizeLabel.text = describe(ImageConverter.CropRect.FULL)
+            view.crop = if (selectedAspect.ratio == null) {
+                ImageConverter.CropRect.FULL
+            } else {
+                ImageConverter.CropRect.FULL.fittedToAspect(selectedAspect, bitmap.width, bitmap.height)
+            }
+            sizeLabel.text = describe(view.crop)
         }
         stackedButton(row, this, "Cancel", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
             dismissOverlay()
