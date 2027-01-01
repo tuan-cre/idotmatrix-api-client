@@ -83,4 +83,24 @@ class ImageConverterTest {
     fun rgbBytesOfEmptyPixelsIsEmpty() {
         assertArrayEquals(ByteArray(0), ImageConverter.rgbBytes(IntArray(0)))
     }
+
+    @Test
+    fun cropRectMapsFractionsToSourcePixels() {
+        val crop = ImageConverter.CropRect(0.25f, 0.5f, 0.75f, 1f)
+        assertEquals(ImageConverter.PixelRect(25, 40, 75, 80), crop.pixelRect(100, 80))
+        val full = ImageConverter.CropRect.FULL.pixelRect(640, 480)
+        assertEquals(ImageConverter.PixelRect(0, 0, 640, 480), full)
+        assertEquals(640, full.width)
+        assertEquals(480, full.height)
+    }
+
+    @Test
+    fun cropRectClampsAndAlwaysKeepsAtLeastOnePixel() {
+        val clamped = ImageConverter.CropRect(-0.2f, 0.8f, 1.4f, 0.1f).normalized()
+        assertEquals(ImageConverter.CropRect(0f, 0.1f, 1f, 0.8f), clamped)
+        val tiny = ImageConverter.CropRect(0.5f, 0.5f, 0.5f, 0.5f).pixelRect(32, 16)
+        assertEquals(ImageConverter.PixelRect(16, 8, 17, 9), tiny)
+        val almostFull = ImageConverter.CropRect(0.99f, 0.99f, 1f, 1f).pixelRect(32, 32)
+        assertEquals(ImageConverter.PixelRect(31, 31, 32, 32), almostFull)
+    }
 }

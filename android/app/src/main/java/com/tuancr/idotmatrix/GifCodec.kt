@@ -712,12 +712,15 @@ object GifConverter {
         nearest: Boolean,
         correction: ColorCorrection,
         keepOriginalFps: Boolean = false,
+        crop: ImageConverter.CropRect = ImageConverter.CropRect.FULL,
     ): Result {
         // Panel-size pixel arrays only — no retained Bitmap list.
         val frames = mutableListOf<IntArray>()
         val durations = mutableListOf<Int>()
         GifDecoder.decode(gifData) { frame, delayMs ->
-            val scaled = ImageConverter.correctedBitmap(frame, targetWidth, targetHeight, mode, nearest, correction)
+            val scaled = ImageConverter.correctedBitmap(
+                frame, targetWidth, targetHeight, mode, nearest, correction, crop = crop,
+            )
             val pixels = IntArray(targetWidth * targetHeight)
             scaled.getPixels(pixels, 0, targetWidth, 0, 0, targetWidth, targetHeight)
             if (scaled !== frame) scaled.recycle()

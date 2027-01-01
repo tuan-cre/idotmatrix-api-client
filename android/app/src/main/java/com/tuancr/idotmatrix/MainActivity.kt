@@ -371,6 +371,7 @@ class MainActivity : Activity() {
     private var picInfoText: TextView? = null
     private val picFitChips = mutableListOf<PixelChip>()
     private var picFitPos = 0
+    private var picCrop = ImageConverter.CropRect.FULL
     private var picPixelToggle: PixelToggleRow? = null
     private var picPngToggle: PixelToggleRow? = null
     private var picDestSelector: PixelSelectorField? = null
@@ -381,6 +382,7 @@ class MainActivity : Activity() {
     private var gifInfoText: TextView? = null
     private val gifFitChips = mutableListOf<PixelChip>()
     private var gifFitPos = 0
+    private var gifCrop = ImageConverter.CropRect.FULL
     private var gifPixelToggle: PixelToggleRow? = null
     private var gifKeepFpsToggle: PixelToggleRow? = null
     private var gifDestSelector: PixelSelectorField? = null
@@ -2021,7 +2023,8 @@ class MainActivity : Activity() {
         val mode = fitMode(gifFitPos)
         val nearest = gifPixelToggle?.checked ?: true
         val correction = getCorrection()
-        idle { convertGifCached(bytes, size.width, size.height, mode, nearest, correction) }
+        val crop = gifCrop
+        idle { convertGifCached(bytes, size.width, size.height, mode, nearest, correction, crop) }
     }
 
     private fun schedulePreviewRefresh() {
@@ -2035,8 +2038,11 @@ class MainActivity : Activity() {
         val correction = getCorrection()
         val mode = fitMode(picFitPos)
         val nearest = picPixelToggle?.checked ?: false
+        val crop = picCrop
         bg {
-            val corrected = ImageConverter.correctedBitmap(src, size.width, size.height, mode, nearest, correction)
+            val corrected = ImageConverter.correctedBitmap(
+                src, size.width, size.height, mode, nearest, correction, crop = crop,
+            )
             runOnUiThread {
                 previewBitmap = corrected
                 picPreview?.setBitmap(corrected)
@@ -4553,6 +4559,9 @@ class MainActivity : Activity() {
         val card = pixelCard(this)
         page.addView(card)
         stackedButton(card, this, "Choose a picture", fill = PixelTheme.GREEN_DARK) { launchImagePicker() }
+        stackedButton(card, this, "Crop picture", fill = PixelTheme.BTN_SECONDARY, snow = false) {
+            openCropDialog(isGif = false)
+        }
         fitChipsRow(card, picFitChips, isGif = false)
         picPixelToggle = PixelToggleRow(this, "Pixel art scaling", picPixelToggle?.checked ?: false) { schedulePreviewRefresh() }
         card.addView(picPixelToggle)
@@ -4585,12 +4594,15 @@ class MainActivity : Activity() {
         }
         gifPreview?.setFrames(gifPreviewFrames)
         previewCard.addView(gifPreview)
-        gifInfoText = pixelLabel(this, gifInfo ?: "No GIF chosen yet.")
+        gifInfoText = pixelLabel(this, gifInfoLabel())
         previewCard.addView(gifInfoText)
 
         val card = pixelCard(this)
         page.addView(card)
         stackedButton(card, this, "Choose a GIF", fill = PixelTheme.GREEN_DARK) { launchGifPicker() }
+        stackedButton(card, this, "Crop GIF", fill = PixelTheme.BTN_SECONDARY, snow = false) {
+            openCropDialog(isGif = true)
+        }
         fitChipsRow(card, gifFitChips, isGif = true)
         gifPixelToggle = PixelToggleRow(this, "Pixel art scaling", gifPixelToggle?.checked ?: true) { refreshGifPreview() }
         card.addView(gifPixelToggle)
@@ -5318,6 +5330,7 @@ class MainActivity : Activity() {
     private fun showPicture(bitmap: Bitmap, file: File?) {
         sourceBitmap = bitmap
         sourceName = file?.name
+        picCrop = ImageConverter.CropRect.FULL
         lastMediaIsGif = false
         picInfoText?.text = pictureInfo()
         schedulePreviewRefresh()
@@ -5329,7 +5342,81 @@ class MainActivity : Activity() {
 
     private fun pictureInfo(): String {
         val bitmap = sourceBitmap ?: return "No picture chosen yet."
-        return "${sourceName?.let { displayName(it) } ?: "Picture"} (${bitmap.width}x${bitmap.height})"
+        val base = "${sourceName?.let { displayName(it) } ?: "Picture"} (${bitmap.width}x${bitmap.height})"
+        if (picCrop.isFull) return base
+        val crop = picCrop.pixelRect(bitmap.width, bitmap.height)
+        return "$base · crop ${crop.width}x${crop.height}"
+    }
+
+    private fun gifInfoLabel(): String {
+        val base = gifInfo ?: "No GIF chosen yet."
+        val first = gifFirstFrame ?: return base
+        if (gifCrop.isFull) return base
+        val crop = gifCrop.pixelRect(first.width, first.height)
+        return "$base · crop ${crop.width}x${crop.height}"
+    }
+
+    /** Opens the interactive crop dialog for the loaded picture or GIF first frame. */
+    private fun openCropDialog(isGif: Boolean) {
+        val bitmap = if (isGif) gifFirstFrame else sourceBitmap
+        if (bitmap == null) {
+            setStatus(if (isGif) "Choose a GIF first." else "Choose a picture first.")
+            return
+        }
+        val initial = if (isGif) gifCrop else picCrop
+        val panel = dialogPanel(
+            if (isGif) "Crop GIF" else "Crop picture",
+            "Drag a corner or edge to choose the area; drag inside to move it. The crop is applied before scaling, colour balance and encoding.",
+        )
+        val view = CropView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 280),
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 8) }
+            contentDescription = if (isGif) "GIF crop area" else "Picture crop area"
+            setSource(bitmap)
+            crop = initial
+        }
+        panel.addView(view)
+        val sizeLabel = pixelLabel(this, "")
+        panel.addView(sizeLabel)
+        fun describe(c: ImageConverter.CropRect): String {
+            val px = c.pixelRect(bitmap.width, bitmap.height)
+            return "Crop ${px.width}x${px.height} of ${bitmap.width}x${bitmap.height}"
+        }
+        sizeLabel.text = describe(view.crop)
+        view.onCropChanged = { c -> sizeLabel.text = describe(c) }
+
+        val row = horizontalRow(this, 6)
+        panel.addView(row)
+        stackedButton(row, this, "Reset", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
+            view.crop = ImageConverter.CropRect.FULL
+            sizeLabel.text = describe(ImageConverter.CropRect.FULL)
+        }
+        stackedButton(row, this, "Cancel", fill = PixelTheme.BTN_SECONDARY, snow = false, weight = 1f) {
+            dismissOverlay()
+        }
+        stackedButton(row, this, "Apply", fill = PixelTheme.GREEN_DARK, snow = false, weight = 1f) {
+            val chosen = view.crop.normalized()
+            dismissOverlay()
+            applyCrop(isGif, chosen)
+        }
+        showOverlay(panel)
+    }
+
+    private fun applyCrop(isGif: Boolean, crop: ImageConverter.CropRect) {
+        val normalized = crop.normalized()
+        if (isGif) {
+            gifCrop = normalized
+            gifInfoText?.text = gifInfoLabel()
+            refreshGifPreview()
+            gifBytes?.let { prewarmGif(it) }
+        } else {
+            picCrop = normalized
+            picInfoText?.text = pictureInfo()
+            schedulePreviewRefresh()
+            sourceName?.let { File(libraryDir(), it) }?.takeIf { it.isFile }?.let { preprocessLibraryFile(it) }
+        }
+        setStatus(if (normalized.isFull) "Crop reset." else "Crop applied.")
     }
 
     /** From wherever something was picked: straight to where it can be sent. */
@@ -5370,9 +5457,10 @@ class MainActivity : Activity() {
             gifSourceName = file.name
             gifFirstFrame = first
             gifInfo = info
+            gifCrop = ImageConverter.CropRect.FULL
             gifPreviewFrames = emptyList()
             lastMediaIsGif = true
-            gifInfoText?.text = info
+            gifInfoText?.text = gifInfoLabel()
             refreshLibrary()
             openEditor(SCREEN_GIF)
             refreshGifPreview()
@@ -5397,16 +5485,23 @@ class MainActivity : Activity() {
         val correction = getCorrection()
         val mode = fitMode(gifFitPos)
         val nearest = gifPixelToggle?.checked ?: true
+        val crop = gifCrop
         fun show(frames: List<Pair<Bitmap, Int>>) = runOnUiThread {
             if (generation != gifPreviewGeneration) return@runOnUiThread
             gifPreviewFrames = frames
             gifPreview?.setFrames(frames)
         }
         bg {
-            show(listOf(ImageConverter.correctedBitmap(first, size.width, size.height, mode, nearest, correction) to 0))
+            show(
+                listOf(
+                    ImageConverter.correctedBitmap(
+                        first, size.width, size.height, mode, nearest, correction, crop = crop,
+                    ) to 0,
+                )
+            )
             idle {
                 if (generation == gifPreviewGeneration) {
-                    show(framesOf(convertGifCached(bytes, size.width, size.height, mode, nearest, correction)))
+                    show(framesOf(convertGifCached(bytes, size.width, size.height, mode, nearest, correction, crop)))
                 }
             }
         }
@@ -5425,22 +5520,37 @@ class MainActivity : Activity() {
     private fun convertGifCached(
         src: ByteArray, width: Int, height: Int,
         mode: ImageConverter.ResizeMode, nearest: Boolean, correction: ColorCorrection,
+        crop: ImageConverter.CropRect = ImageConverter.CropRect.FULL,
     ): ByteArray {
         val keepOriginalFps = gifKeepFpsToggle?.checked ?: false
+        val normalized = crop.normalized()
         return gifCache.getOrPut(
-            MediaCache.keyOf("gif", width, height, mode, nearest, correction, keepOriginalFps, content = src) + ".gif"
-        ) { GifConverter.convert(src, width, height, mode, nearest, correction, keepOriginalFps).data }
+            MediaCache.keyOf(
+                "gif", width, height, mode, nearest, correction, keepOriginalFps,
+                normalized.left, normalized.top, normalized.right, normalized.bottom,
+                content = src,
+            ) + ".gif"
+        ) {
+            GifConverter.convert(src, width, height, mode, nearest, correction, keepOriginalFps, normalized).data
+        }
     }
 
     /** The same for pictures. The key is the file and its settings, so a hit does not even decode it. */
     private fun convertPictureCached(
         file: File, width: Int, height: Int,
         mode: ImageConverter.ResizeMode, nearest: Boolean, correction: ColorCorrection, asPng: Boolean,
-    ): ByteArray = pictureCache.getOrPut(
-        MediaCache.keyOf("pic", file.name, file.length(), file.lastModified(), width, height, mode, nearest, correction, asPng)
-    ) {
-        val bitmap = PictureLoader.decode(MAX_PICTURE_SIDE) { file.inputStream() }
-        ImageConverter.convert(bitmap, width, height, mode, nearest, correction, asPng)
+        crop: ImageConverter.CropRect = ImageConverter.CropRect.FULL,
+    ): ByteArray {
+        val normalized = crop.normalized()
+        return pictureCache.getOrPut(
+            MediaCache.keyOf(
+                "pic", file.name, file.length(), file.lastModified(), width, height, mode, nearest, correction, asPng,
+                normalized.left, normalized.top, normalized.right, normalized.bottom,
+            )
+        ) {
+            val bitmap = PictureLoader.decode(MAX_PICTURE_SIDE) { file.inputStream() }
+            ImageConverter.convert(bitmap, width, height, mode, nearest, correction, asPng, normalized)
+        }
     }
 
     /** Pre-processes a freshly added library item in the background with the
@@ -5455,11 +5565,13 @@ class MainActivity : Activity() {
         val picMode = fitMode(picFitPos)
         val picNearest = picPixelToggle?.checked ?: false
         val asPng = picPngToggle?.checked ?: false
+        val gifCropForFile = if (file.name == gifSourceName) gifCrop else ImageConverter.CropRect.FULL
+        val picCropForFile = if (file.name == sourceName) picCrop else ImageConverter.CropRect.FULL
         idle {
             if (file.extension.equals("gif", ignoreCase = true)) {
-                convertGifCached(file.readBytes(), size.width, size.height, gifMode, gifNearest, correction)
+                convertGifCached(file.readBytes(), size.width, size.height, gifMode, gifNearest, correction, gifCropForFile)
             } else {
-                convertPictureCached(file, size.width, size.height, picMode, picNearest, correction, asPng)
+                convertPictureCached(file, size.width, size.height, picMode, picNearest, correction, asPng, picCropForFile)
             }
         }
     }
@@ -5478,14 +5590,17 @@ class MainActivity : Activity() {
         val asPng = picPngToggle?.checked ?: false
         val index = destinationIndex(picDestPos)
         val displayTime = slotDisplayTimeSeconds()
+        val crop = picCrop
         startUpload("Sending picture", prepare = {
             val file = name?.let { File(libraryDir(), it) }?.takeIf { it.isFile }
             val data = if (file != null) {
-                convertPictureCached(file, size.width, size.height, mode, nearest, correction, asPng)
+                convertPictureCached(file, size.width, size.height, mode, nearest, correction, asPng, crop)
             } else {
-                ImageConverter.convert(src, size.width, size.height, mode, nearest, correction, asPng)
+                ImageConverter.convert(src, size.width, size.height, mode, nearest, correction, asPng, crop)
             }
-            val shown = ImageConverter.correctedBitmap(src, size.width, size.height, mode, nearest, correction)
+            val shown = ImageConverter.correctedBitmap(
+                src, size.width, size.height, mode, nearest, correction, crop = crop,
+            )
             packetUpload(
                 Protocol.createStaticImagePackets(data, ble.blePacketSize, index, displayTime),
                 sentMessage("Picture", index), listOf(shown to 0),
@@ -5512,8 +5627,9 @@ class MainActivity : Activity() {
         val nearest = gifPixelToggle?.checked ?: true
         val index = destinationIndex(gifDestPos)
         val displayTime = slotDisplayTimeSeconds()
+        val crop = gifCrop
         startUpload("Sending GIF", prepare = {
-            gifUpload(convertGifCached(src, size.width, size.height, mode, nearest, correction), "GIF", index, displayTime)
+            gifUpload(convertGifCached(src, size.width, size.height, mode, nearest, correction, crop), "GIF", index, displayTime)
         }) {
             if (index in 0..11 && name != null) recordSlotItem(index, name)
             resendLast = { sendGif() }
@@ -5635,11 +5751,15 @@ class MainActivity : Activity() {
         val fit = ImageConverter.ResizeMode.FIT
         startUpload("Setting alarm", prepare = {
             val data = if (gif != null) {
-                convertGifCached(gif, size.width, size.height, fit, gifPixelToggle?.checked ?: true, correction)
+                convertGifCached(
+                    gif, size.width, size.height, fit, gifPixelToggle?.checked ?: true, correction,
+                    crop = gifCrop,
+                )
             } else {
                 GifConverter.encodeStill(
                     ImageConverter.correctedBitmap(
                         picture!!, size.width, size.height, fit, picPixelToggle?.checked ?: false, correction,
+                        crop = picCrop,
                     )
                 )
             }

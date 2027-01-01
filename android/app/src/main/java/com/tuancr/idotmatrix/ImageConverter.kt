@@ -3,7 +3,10 @@ package com.tuancr.idotmatrix
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
 import java.io.ByteArrayOutputStream
+import kotlin.math.roundToInt
 
 /**
  * Turns a picked picture into exactly the bytes the panel needs, mirroring
@@ -20,6 +23,39 @@ import java.io.ByteArrayOutputStream
 object ImageConverter {
 
     enum class ResizeMode { FIT, FILL, STRETCH }
+
+    /** Crop area in source-image fractions (0..1), applied before scaling, balance and encoding. */
+    data class CropRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+        val isFull: Boolean get() = left <= 0f && top <= 0f && right >= 1f && bottom >= 1f
+
+        fun normalized(): CropRect {
+            val l = left.coerceIn(0f, 1f)
+            val t = top.coerceIn(0f, 1f)
+            val r = right.coerceIn(0f, 1f)
+            val b = bottom.coerceIn(0f, 1f)
+            return CropRect(minOf(l, r), minOf(t, b), maxOf(l, r), maxOf(t, b))
+        }
+
+        /** The source pixels selected by this crop; always at least 1x1 inside the source. */
+        fun pixelRect(sourceWidth: Int, sourceHeight: Int): PixelRect {
+            require(sourceWidth > 0 && sourceHeight > 0) { "sizes must be positive" }
+            val c = normalized()
+            val l = (c.left * sourceWidth).roundToInt().coerceIn(0, sourceWidth - 1)
+            val t = (c.top * sourceHeight).roundToInt().coerceIn(0, sourceHeight - 1)
+            val r = (c.right * sourceWidth).roundToInt().coerceIn(l + 1, sourceWidth)
+            val b = (c.bottom * sourceHeight).roundToInt().coerceIn(t + 1, sourceHeight)
+            return PixelRect(l, t, r, b)
+        }
+
+        companion object {
+            val FULL = CropRect(0f, 0f, 1f, 1f)
+        }
+    }
+
+    data class PixelRect(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+        val width: Int get() = right - left
+        val height: Int get() = bottom - top
+    }
 
     /** Where the scaled source is drawn on the screen-size canvas; offsets can be negative (FILL crops). */
     data class Placement(val x: Int, val y: Int, val width: Int, val height: Int)
@@ -51,20 +87,28 @@ object ImageConverter {
         mode: ResizeMode = ResizeMode.FIT,
         nearest: Boolean = false,
         backgroundColor: Int = Color.BLACK,
+        crop: CropRect = CropRect.FULL,
     ): Bitmap {
         val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         canvas.drawColor(backgroundColor)
-        val filter = !nearest
-        val place = placement(source.width, source.height, width, height, mode)
-        val scaledBitmap = if (source.width == place.width && source.height == place.height) source
-            else Bitmap.createScaledBitmap(source, place.width, place.height, filter)
-        canvas.drawBitmap(scaledBitmap, place.x.toFloat(), place.y.toFloat(), null)
-        if (scaledBitmap !== source) scaledBitmap.recycle()
+        val src = crop.pixelRect(source.width, source.height)
+        val place = placement(src.width, src.height, width, height, mode)
+        val paint = Paint().apply {
+            isFilterBitmap = !nearest
+            isAntiAlias = false
+        }
+        // Crop happens here, before scaling, color balance and encoding.
+        canvas.drawBitmap(
+            source,
+            Rect(src.left, src.top, src.right, src.bottom),
+            Rect(place.x, place.y, place.x + place.width, place.y + place.height),
+            paint,
+        )
         return out
     }
 
-    /** The corrected screen-size bitmap: scale, flatten, then color-balance. */
+    /** The corrected screen-size bitmap: crop, scale, flatten, then color-balance. */
     fun correctedBitmap(
         source: Bitmap,
         width: Int,
@@ -73,8 +117,9 @@ object ImageConverter {
         nearest: Boolean,
         correction: ColorCorrection,
         backgroundColor: Int = Color.BLACK,
+        crop: CropRect = CropRect.FULL,
     ): Bitmap {
-        val scaled = scaleAndFlatten(source, width, height, mode, nearest, backgroundColor)
+        val scaled = scaleAndFlatten(source, width, height, mode, nearest, backgroundColor, crop)
         val corrected = correction.apply(scaled)
         if (corrected !== scaled) scaled.recycle()
         return corrected
@@ -116,8 +161,9 @@ object ImageConverter {
         nearest: Boolean,
         correction: ColorCorrection,
         asPng: Boolean,
+        crop: CropRect = CropRect.FULL,
     ): ByteArray {
-        val corrected = correctedBitmap(source, width, height, mode, nearest, correction)
+        val corrected = correctedBitmap(source, width, height, mode, nearest, correction, crop = crop)
         try {
             return if (asPng) encodePng(corrected) else bitmapToRgbBytes(corrected)
         } finally {

@@ -71,7 +71,8 @@ thread.
   remembered in the app's own folder (no storage permission needed) and can
   be reused or deleted there; music files are remembered in its `audio` subfolder
 - Pictures: fit/fill/stretch, pixel-art scaling, raw-RGB or PNG upload,
-  "show now" or store into the 12 device slots; storing asks for the slot
+  optional free crop (drag corners/edges or move the crop box; applied before
+  scaling, colour balance and encoding), "show now" or store into the 12 device slots; storing asks for the slot
   display time (5–600 s, remembered; applies to pictures, GIFs and cloud
   animations); slot clearing. Slots that
   hold a stored item show it full-bleed on the Slots screen (number as a
@@ -79,6 +80,7 @@ thread.
   cannot be asked), so items stored **before** version 0.7.6 or by the
   official app show a number only until re-stored once from this app
 - GIF animations: decoded and recomposited by the app's own GIF codec,
+  optional free crop applied to every frame before scaling/balancing,
   scaled and color-balanced **per frame**, re-encoded with one shared color
   table (the device drops frames whose tables differ in size). Long GIFs are
   temporally downsampled to at most 96 frames / 200 KB while preserving total
