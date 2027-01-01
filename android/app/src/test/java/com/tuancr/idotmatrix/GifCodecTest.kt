@@ -3,6 +3,7 @@ package com.tuancr.idotmatrix
 import kotlin.random.Random
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -90,6 +91,16 @@ class GifCodecTest {
         assertArrayEquals(content, GifDecoder.posterPixels(gif).first.map { it and 0xFFFFFF }.toIntArray())
         // nothing better in it: the empty frame it is
         assertEquals(1024, GifDecoder.posterPixels(GifEncoder.encodePixels(listOf(empty), 32, 32, listOf(100))).first.size)
+    }
+
+    @Test
+    fun inputGifsUpToFourMegapixelsAreSupported() {
+        assertTrue(GifDecoder.isSupportedSize(1024, 1024))
+        assertTrue(GifDecoder.isSupportedSize(1280, 720))
+        assertTrue(GifDecoder.isSupportedSize(1920, 1080))
+        assertTrue(GifDecoder.isSupportedSize(2048, 2048))
+        assertFalse(GifDecoder.isSupportedSize(3840, 2160))
+        assertFalse(GifDecoder.isSupportedSize(65535, 65535))
     }
 
     @Test

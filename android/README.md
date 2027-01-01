@@ -86,7 +86,9 @@ thread.
   pre-processed **in the background the moment a picture or GIF is added to
   My Material** (and again on load/balance changes), and cached on disk, so
   sending is instant (per source, panel size, fit mode, pixel scaling and
-  color balance). My Material and Slots share a bounded disk thumbnail cache
+  color balance). Input GIFs can be up to 4 megapixels (e.g. 1920×1080 or
+  2048×2048), 20 MB and 4096 frames; the output is always scaled to the panel
+  size. My Material and Slots share a bounded disk thumbnail cache
   of first frames, so opening Slots never decodes a full GIF on the UI thread
 - Color balancing: sliders re-render the open previews live; on release
   the last content sent to the panel (picture, GIF, cloud animation, text

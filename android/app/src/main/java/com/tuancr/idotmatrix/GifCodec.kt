@@ -21,7 +21,9 @@ import java.io.ByteArrayOutputStream
  */
 object GifDecoder {
 
-    private const val MAX_LOGICAL_PIXELS = 1024 * 1024
+    // 4 megapixels: enough for 1920x1080 and 2048x2048 GIFs while keeping
+    // the compositing canvas (4 bytes/px) and per-frame bitmap within memory.
+    private const val MAX_LOGICAL_PIXELS = 4 * 1024 * 1024
     private const val MAX_FRAMES = 4096
 
     /**
@@ -137,7 +139,7 @@ object GifDecoder {
     )
 
     /** Long arithmetic: 65535 x 65535 overflows an Int and would pass the check. */
-    private fun isSupportedSize(width: Int, height: Int): Boolean =
+    internal fun isSupportedSize(width: Int, height: Int): Boolean =
         width > 0 && height > 0 && width.toLong() * height <= MAX_LOGICAL_PIXELS
 
     /** Reads up to and including the next image; null at the end of the file. */
