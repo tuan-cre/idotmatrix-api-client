@@ -31,9 +31,12 @@ tabs are Home / Model / Rhythm / Games / Settings — Model holds the Local (My
 Material) and Cloud subtabs, and Games holds live-rendered panel games (Snake
 is playable, and since 0.9.2 Pong — you vs the panel's AI paddle, first to 7 —
 and Tetris — gravity, ghost piece and next-piece preview — are playable too.
-All three share one eyes-free joystick gamepad screen (works rotated sideways;
-since 0.9.3 it dispatches to whichever game opened it); see
-`GAME-RENDERING.md` for the measured pixel-diff rates); editors (Graffiti,
+v0.9.8 adds Doom, a 32×32 raycast FPS with three hand-built maps: clear the
+demons, grab health/ammo, then step into the cyan exit. All four games share
+one eyes-free joystick gamepad screen (works rotated sideways; since 0.9.3 it
+dispatches to whichever game opened it; in Doom the stick moves/turns and the
+action button fires); see `GAME-RENDERING.md` for the measured pixel-diff
+rates); editors (Graffiti,
 Animation, Text, Picture) and tools (Clock & Timers, Color & Effects, Alarms,
 Device Slots) open as full-screen sub-screens. Screens are built lazily once
 and only shown/hidden; all decoding/conversion/network work runs off the main
@@ -229,6 +232,7 @@ come from the Python library; `tools/protocol_vectors.py` writes them again afte
   `PanelPreviewView.kt` — the framed LED preview
 - `GifCodec.kt` — GIF decode/composite, median-cut palette + GIF/LZW encode,
   `CloudGallery.kt` — the vendor gallery client (AES/MD5 signing, rate limited)
-- `SnakeGame.kt`, `PongGame.kt`, `TetrisGame.kt` + `GameDiff` — pure game
-  logic (Snake, Pong vs AI, Tetris) and the colour-grouped frame diff for
-  live games; `GAME-RENDERING.md` documents the measured rates
+- `SnakeGame.kt`, `PongGame.kt`, `TetrisGame.kt`, `DoomGame.kt` + `GameDiff` —
+  pure game logic (Snake, Pong vs AI, Tetris, Doom-style raycast FPS) and the
+  colour-grouped frame diff for live games; `GAME-RENDERING.md` documents the
+  measured rates and Doom's palette/command budget

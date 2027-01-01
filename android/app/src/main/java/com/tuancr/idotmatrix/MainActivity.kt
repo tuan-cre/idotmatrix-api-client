@@ -319,6 +319,22 @@ class MainActivity : Activity() {
         override fun run() = tetrisTick()
     }
 
+    // ---- games (Doom-style raycast FPS, live pixel-diff rendering) ----
+    private var doomGame: DoomGame? = null
+    private val doomFrame = LiveFrameState()
+    private var doomRunning = false
+    private var doomGeneration = 0
+    private val doomSendBusy = AtomicBoolean(false)
+    private var doomPreview: PanelPreviewView? = null
+    private val doomStatusViews = mutableListOf<TextView>()
+    private val doomPlayButtons = mutableListOf<PixelButton>()
+    private var doomLastMs = 0L
+    private var doomLastCommands = 0
+    private var doomFramesSent = 0
+    private val doomTickRunnable = object : Runnable {
+        override fun run() = doomTick()
+    }
+
     // ---- universal gamepad (one pad screen for every live game) ----
     /** Which game screen [SCREEN_GAME_PAD] currently controls. */
     private var gamePadTarget: String = SCREEN_SNAKE
@@ -546,6 +562,7 @@ class MainActivity : Activity() {
             snakeFrame.onFailed()
             pongFrame.onFailed()
             tetrisFrame.onFailed()
+            doomFrame.onFailed()
             refreshConnectionUi()
             setStatus(reason, KIND_ERROR)
             scheduleAutoReconnect(wasConnected)
@@ -635,6 +652,12 @@ class MainActivity : Activity() {
         hotbarIcons.clear()
         snakeStatusViews.clear()
         snakePlayButtons.clear()
+        pongStatusViews.clear()
+        pongPlayButtons.clear()
+        tetrisStatusViews.clear()
+        tetrisPlayButtons.clear()
+        doomStatusViews.clear()
+        doomPlayButtons.clear()
         screensBuilt.clear()
         val shell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1146,6 +1169,7 @@ class MainActivity : Activity() {
         if (id != SCREEN_SNAKE && !(id == SCREEN_GAME_PAD && gamePadTarget == SCREEN_SNAKE)) stopSnakeOnLeave()
         if (id != SCREEN_PONG && !(id == SCREEN_GAME_PAD && gamePadTarget == SCREEN_PONG)) stopPongOnLeave()
         if (id != SCREEN_TETRIS && !(id == SCREEN_GAME_PAD && gamePadTarget == SCREEN_TETRIS)) stopTetrisOnLeave()
+        if (id != SCREEN_DOOM && !(id == SCREEN_GAME_PAD && gamePadTarget == SCREEN_DOOM)) stopDoomOnLeave()
         if (id != SCREEN_GAME_PAD) stopPadRepeat()
         when (id) {
             SCREEN_MODEL -> onModelSubtabShown()
@@ -1153,6 +1177,7 @@ class MainActivity : Activity() {
             SCREEN_SNAKE -> updateSnakeUi()
             SCREEN_PONG -> updatePongUi()
             SCREEN_TETRIS -> updateTetrisUi()
+            SCREEN_DOOM -> updateDoomUi()
             SCREEN_GAME_PAD -> updateGamePadUi()
             SCREEN_GRAFFITI -> ensureDrawingSize()
             SCREEN_ALARMS -> {
@@ -1180,6 +1205,7 @@ class MainActivity : Activity() {
         SCREEN_GAME_PAD -> gamePadTitle()
         SCREEN_PONG -> "Pong"
         SCREEN_TETRIS -> "Tetris"
+        SCREEN_DOOM -> "Doom"
         SCREEN_SETTINGS -> "Settings"
         SCREEN_PICTURE -> "Picture"
         SCREEN_GIF -> "Animation"
@@ -1653,7 +1679,7 @@ class MainActivity : Activity() {
                 else -> "OFFLINE"
             }
             pillTextView?.setTextColor(dotColor)
-            listOfNotNull(homePreview, picPreview, gifPreview, snakePreview, pongPreview, tetrisPreview).forEach { it.setConnected(connected) }
+            listOfNotNull(homePreview, picPreview, gifPreview, snakePreview, pongPreview, tetrisPreview, doomPreview).forEach { it.setConnected(connected) }
             val scanLabel = if (scanning) "Stop scan" else "Scan for displays"
             homeScanButton?.text = scanLabel
             // Scanning while connected is pointless and made the button/state contradictory.
@@ -2098,6 +2124,7 @@ class MainActivity : Activity() {
         SCREEN_GAME_PAD -> buildGamePad()
         SCREEN_PONG -> buildPong()
         SCREEN_TETRIS -> buildTetris()
+        SCREEN_DOOM -> buildDoom()
         SCREEN_SETTINGS -> buildSettings()
         SCREEN_PICTURE -> buildPictureEditor()
         SCREEN_GIF -> buildGifEditor()
@@ -2772,6 +2799,7 @@ class MainActivity : Activity() {
         page.addView(gameCard("Snake", "Live pixel-diff over BLE · about 10 fps on the panel", SCREEN_SNAKE))
         page.addView(gameCard("Pong", "You (cyan) vs the panel (magenta) · first to 7", SCREEN_PONG))
         page.addView(gameCard("Tetris", "Falling blocks · gravity speeds up as you level", SCREEN_TETRIS))
+        page.addView(gameCard("Doom", "32×32 raycast FPS · clear the demons, reach the cyan exit", SCREEN_DOOM))
         page.addView(pixelBody(this, "Games run on the phone and stream pixel diffs to the panel — the panel itself has no input.", 12f).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -3030,8 +3058,8 @@ class MainActivity : Activity() {
             ).apply { topMargin = PixelTheme.dp(this@MainActivity, 12) }
         }
         actions.addView(restart)
-        // Tetris-only: the stick soft-drops, this button locks the piece (hidden for other games).
-        val drop = pixelButton(this, "Drop", fill = PixelTheme.BTN_SECONDARY) { tetrisHardDrop() }.apply {
+        // Action button: locks the Tetris piece, fires in Doom (hidden for the other games).
+        val drop = pixelButton(this, "Drop", fill = PixelTheme.BTN_SECONDARY) { gamePadAction() }.apply {
             minimumHeight = PixelTheme.dp(this@MainActivity, 56)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -3063,10 +3091,11 @@ class MainActivity : Activity() {
     private fun gamePadTitle(): String = when (gamePadTarget) {
         SCREEN_PONG -> "Pong — Gamepad"
         SCREEN_TETRIS -> "Tetris — Gamepad"
+        SCREEN_DOOM -> "Doom — Gamepad"
         else -> "Snake — Gamepad"
     }
 
-    /** Stick direction *changes* (edge-triggered): steering for Snake, discrete moves for Tetris. */
+    /** Stick direction *changes* (edge-triggered): steering for Snake, discrete moves for Tetris/Doom. */
     private fun gamePadDirectionChanged(dir: SnakeGame.Direction) {
         when (gamePadTarget) {
             SCREEN_PONG -> Unit // the paddle is continuous, handled in gamePadStickHeld
@@ -3075,6 +3104,12 @@ class MainActivity : Activity() {
                 SnakeGame.Direction.RIGHT -> tetrisMove(1)
                 SnakeGame.Direction.DOWN -> tetrisSoftDrop()
                 SnakeGame.Direction.UP -> tetrisRotate()
+            }
+            SCREEN_DOOM -> when (dir) {
+                SnakeGame.Direction.LEFT -> doomTurn(-1)
+                SnakeGame.Direction.RIGHT -> doomTurn(1)
+                SnakeGame.Direction.UP -> doomMove(1)
+                SnakeGame.Direction.DOWN -> doomMove(-1)
             }
             else -> snakeQueue(dir)
         }
@@ -3107,6 +3142,7 @@ class MainActivity : Activity() {
                     stopPadRepeat()
                 }
             }
+            SCREEN_DOOM -> startPadRepeat(dir, 1)
             else -> Unit
         }
     }
@@ -3129,7 +3165,11 @@ class MainActivity : Activity() {
         mainHandler.removeCallbacks(padRepeatRunnable)
     }
 
-    private fun padRepeatDelayMs(): Long = if (gamePadTarget == SCREEN_PONG) 90L else 160L
+    private fun padRepeatDelayMs(): Long = when (gamePadTarget) {
+        SCREEN_PONG -> 90L
+        SCREEN_DOOM -> 140L
+        else -> 160L
+    }
 
     private fun padRepeatTick() {
         val dir = padRepeatDir ?: return
@@ -3145,6 +3185,12 @@ class MainActivity : Activity() {
                 SnakeGame.Direction.DOWN -> tetrisSoftDrop()
                 else -> Unit
             }
+            SCREEN_DOOM -> when (dir) {
+                SnakeGame.Direction.LEFT -> doomTurn(-1)
+                SnakeGame.Direction.RIGHT -> doomTurn(1)
+                SnakeGame.Direction.UP -> doomMove(1)
+                SnakeGame.Direction.DOWN -> doomMove(-1)
+            }
             else -> Unit
         }
         if (padRepeatDir == dir) mainHandler.postDelayed(padRepeatRunnable, padRepeatDelayMs())
@@ -3154,6 +3200,7 @@ class MainActivity : Activity() {
         when (gamePadTarget) {
             SCREEN_PONG -> togglePong()
             SCREEN_TETRIS -> toggleTetris()
+            SCREEN_DOOM -> toggleDoom()
             else -> toggleSnake()
         }
     }
@@ -3162,21 +3209,34 @@ class MainActivity : Activity() {
         when (gamePadTarget) {
             SCREEN_PONG -> restartPong()
             SCREEN_TETRIS -> restartTetris()
+            SCREEN_DOOM -> restartDoom()
             else -> restartSnake()
         }
     }
 
-    /** Refreshes the pad from its target game: status/label via that game's update, Drop button for Tetris only. */
+    /** Extra action button: Drop locks a Tetris piece, Fire shoots in Doom. */
+    private fun gamePadAction() {
+        when (gamePadTarget) {
+            SCREEN_DOOM -> doomFire()
+            else -> tetrisHardDrop()
+        }
+    }
+
+    /** Refreshes the pad from its target game: status/label via that game's update, action button per game. */
     private fun updateGamePadUi() {
         when (gamePadTarget) {
             SCREEN_PONG -> updatePongUi()
             SCREEN_TETRIS -> updateTetrisUi()
+            SCREEN_DOOM -> updateDoomUi()
             else -> updateSnakeUi()
         }
-        padDropButton?.visibility = if (gamePadTarget == SCREEN_TETRIS) View.VISIBLE else View.GONE
+        val showAction = gamePadTarget == SCREEN_TETRIS || gamePadTarget == SCREEN_DOOM
+        padDropButton?.visibility = if (showAction) View.VISIBLE else View.GONE
+        padDropButton?.text = if (gamePadTarget == SCREEN_DOOM) "Fire" else "Drop"
         padHintView?.text = when (gamePadTarget) {
             SCREEN_TETRIS -> "Stick: move · rotate · soft-drop — Drop locks"
             SCREEN_PONG -> "Drag the stick up/down · eyes on the panel"
+            SCREEN_DOOM -> "Stick: move/turn · Fire shoots · eyes on the panel"
             else -> "Drag the stick · eyes on the panel"
         }
     }
@@ -3955,6 +4015,319 @@ class MainActivity : Activity() {
         }
         tetrisStatusViews.forEach { it.text = status }
         setPadStatus(status, SCREEN_TETRIS)
+    }
+
+    private fun buildDoom(): View {
+        val (scroll, page) = scrollPage()
+        page.addView(sectionHeader(this, "Doom"))
+        val preview = PanelPreviewView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, PixelTheme.dp(this@MainActivity, 300)
+            )
+            setConnected(ble.isConnected)
+            var downX = 0f
+            var downY = 0f
+            setOnTouchListener { _, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = event.x
+                        downY = event.y
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        val dx = event.x - downX
+                        val dy = event.y - downY
+                        if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 24) {
+                            doomTurn(if (dx > 0) 1 else -1)
+                        } else if (Math.abs(dy) > 24) {
+                            doomMove(if (dy < 0) 1 else -1)
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        doomPreview = preview
+        page.addView(preview)
+
+        val status = pixelText(this, "HP 100 · Ammo 24 · Demons 4", 14f, PixelTheme.TEXT, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 10) }
+        }
+        doomStatusViews.add(status)
+        page.addView(status)
+
+        val buttonRow = horizontalRow(this, 8)
+        page.addView(buttonRow)
+        val play = pixelButton(this, "Start", fill = PixelTheme.GREEN_DARK) { toggleDoom() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                topMargin = PixelTheme.dp(this@MainActivity, 6)
+                leftMargin = PixelTheme.dp(this@MainActivity, 2)
+                rightMargin = PixelTheme.dp(this@MainActivity, 2)
+            }
+        }
+        doomPlayButtons.add(play)
+        buttonRow.addView(play)
+        stackedButton(buttonRow, this, "Restart", fill = PixelTheme.BTN_SECONDARY, weight = 1f) { restartDoom() }
+        stackedButton(buttonRow, this, "Gamepad", weight = 1f) { openGamePad(SCREEN_DOOM) }
+
+        fun holdButton(row: LinearLayout, label: String, action: () -> Unit) {
+            val button = stackedButton(row, this, label, weight = 1f) { }
+            button.minimumHeight = PixelTheme.dp(this, 48)
+            val repeat = object : Runnable {
+                override fun run() {
+                    action()
+                    mainHandler.postDelayed(this, 140)
+                }
+            }
+            button.setOnTouchListener { v, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.isPressed = true
+                        action()
+                        mainHandler.postDelayed(repeat, 300)
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        mainHandler.removeCallbacks(repeat)
+                        v.isPressed = false
+                        v.performClick()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+
+        val turnRow = horizontalRow(this, 6)
+        page.addView(turnRow)
+        holdButton(turnRow, "Turn L") { doomTurn(-1) }
+        holdButton(turnRow, "Forward") { doomMove(1) }
+        holdButton(turnRow, "Turn R") { doomTurn(1) }
+        val walkRow = horizontalRow(this, 6)
+        page.addView(walkRow)
+        holdButton(walkRow, "Back") { doomMove(-1) }
+        stackedButton(walkRow, this, "Fire", fill = PixelTheme.RED_DARK_FILL, weight = 1f) { doomFire() }.apply {
+            minimumHeight = PixelTheme.dp(this@MainActivity, 48)
+        }
+
+        page.addView(pixelBody(this, "Swipe the preview: up/down walks, left/right turns. Clear every red demon, then step into the cyan exit to move to the next of 3 maps. The HUD on the panel shows health (green bar, red when low) and ammo (yellow bar); green crosses heal and yellow crates refill ammo. Gamepad: stick moves/turns, Fire shoots. Leaving stops the game and puts the clock back on the panel.", 12f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = PixelTheme.dp(this@MainActivity, 12) }
+        })
+        newDoomGame()
+        return scroll
+    }
+
+    private fun newDoomGame() {
+        stopDoomLoop()
+        val size = currentScreenSize()
+        doomGame = DoomGame(size.width, size.height)
+        doomGeneration++
+        doomFrame.reset()
+        doomSendBusy.set(false)
+        doomLastMs = 0
+        doomLastCommands = 0
+        doomFramesSent = 0
+        val game = doomGame!!
+        doomPreview?.setBitmap(frameBitmap(correctedGameFrame(game.frame()), game.width, game.height))
+        updateDoomUi()
+    }
+
+    private fun doomMove(direction: Int) {
+        val game = doomGame ?: return
+        if (game.finished) return
+        val healthBefore = game.health
+        val ammoBefore = game.ammo
+        val levelBefore = game.level
+        if (direction > 0) game.moveForward() else game.moveBackward()
+        if (game.health > healthBefore || game.ammo > ammoBefore) buzz(20)
+        if (game.level != levelBefore) buzz(60)
+        if (game.finished) finishDoom() else renderDoomNow()
+    }
+
+    private fun doomTurn(direction: Int) {
+        val game = doomGame ?: return
+        if (game.finished) return
+        if (direction < 0) game.turnLeft() else game.turnRight()
+        renderDoomNow()
+    }
+
+    private fun doomFire() {
+        val game = doomGame ?: return
+        if (game.finished) return
+        val killsBefore = game.kills
+        val levelBefore = game.level
+        if (!game.fire()) {
+            setStatus("Out of ammo — find a yellow ammo crate.", KIND_ERROR)
+            return
+        }
+        if (game.kills > killsBefore) buzz(40) else buzz(12)
+        if (game.level != levelBefore) buzz(60)
+        if (game.finished) finishDoom() else renderDoomNow()
+    }
+
+    private fun renderDoomNow() {
+        val game = doomGame ?: return
+        val frame = correctedGameFrame(game.frame())
+        doomPreview?.setBitmap(frameBitmap(frame, game.width, game.height))
+        sendDoomFrame(frame, doomGeneration)
+        updateDoomUi()
+    }
+
+    private fun toggleDoom() {
+        val game = doomGame ?: return
+        if (doomRunning) {
+            stopDoomLoop()
+            updateDoomUi()
+            return
+        }
+        if (game.finished) newDoomGame()
+        startDoomLoop()
+    }
+
+    private fun restartDoom() {
+        newDoomGame()
+        startDoomLoop()
+    }
+
+    private fun startDoomLoop() {
+        if (!requireConnected()) return
+        doomRunning = true
+        ble.setHighPriority(true)
+        mainHandler.removeCallbacks(doomTickRunnable)
+        mainHandler.postDelayed(doomTickRunnable, 0)
+        updateDoomUi()
+    }
+
+    private fun stopDoomLoop() {
+        if (doomRunning) ble.setHighPriority(false)
+        doomRunning = false
+        mainHandler.removeCallbacks(doomTickRunnable)
+    }
+
+    /** Leaving the Doom screen: stop ticking and put the clock back on the panel. */
+    private fun stopDoomOnLeave() {
+        if (doomGame == null) return
+        stopDoomLoop()
+        doomGeneration++
+        if (doomFrame.everSent && ble.isConnected) {
+            val client = ble
+            client.io {
+                client.sendCommand(Protocol.setTimeCommand(), waitForAck = false)
+                val c = correctedChosenColor()
+                client.sendCommand(
+                    Protocol.clockCommand(
+                        clockStylePos, clockDateToggle?.checked ?: true, clock24Toggle?.checked ?: true,
+                        c[0], c[1], c[2],
+                    ),
+                )
+            }
+        }
+        doomFrame.reset()
+        doomSendBusy.set(false)
+    }
+
+    private fun finishDoom() {
+        val game = doomGame ?: return
+        stopDoomLoop()
+        buzz(180)
+        if (game.won) {
+            setStatus("Doom complete — ${game.levelCount} maps cleared, ${game.kills} demons killed.", KIND_SUCCESS)
+        } else {
+            setStatus("Doom over — killed ${game.kills} demons on map ${game.level}/${game.levelCount}.", KIND_ERROR)
+        }
+        renderDoomNow()
+    }
+
+    private fun doomTick() {
+        if (!doomRunning) return
+        val game = doomGame ?: return
+        val generation = doomGeneration
+        val healthBefore = game.health
+        game.step()
+        if (game.health < healthBefore) buzz(35)
+        if (game.finished) {
+            finishDoom()
+            return
+        }
+        val frame = correctedGameFrame(game.frame())
+        doomPreview?.setBitmap(frameBitmap(frame, game.width, game.height))
+        sendDoomFrame(frame, generation)
+        updateDoomUi()
+        mainHandler.postDelayed(doomTickRunnable, game.tickMs())
+    }
+
+    /** Same send contract as [sendSnakeFrame]: at most one frame in flight, diffed against the last acked frame. */
+    private fun sendDoomFrame(frame: IntArray, generation: Int) {
+        val game = doomGame ?: return
+        if (!ble.isConnected) return
+        if (!doomSendBusy.compareAndSet(false, true)) return
+        val client = ble
+        val plan = doomFrame.begin(frame.size, DoomGame.BLACK)
+        val clear = plan.clear
+        val diff = GameDiff.diff(plan.baseline, frame, game.width, game.height)
+        val perCommand = Protocol.graffitiPixelsPerCommand(client.blePacketSize)
+        val commands = (if (clear) 1 else 0) + diff.values.sumOf { (it.size + perCommand - 1) / perCommand }
+        val queued = client.io {
+            if (doomGeneration != generation) return@io
+            val started = System.nanoTime()
+            var ok = true
+            try {
+                if (clear) ok = client.sendCommand(Protocol.fullscreenColorCommand(0, 0, 0))
+                if (ok) ok = sendPixels(client, diff, cancellable = false) { }
+            } catch (_: Exception) {
+                ok = false
+            }
+            val ms = (System.nanoTime() - started) / 1_000_000
+            runOnUiThread {
+                if (doomGeneration != generation) return@runOnUiThread
+                doomSendBusy.set(false)
+                doomLastMs = ms
+                doomLastCommands = commands
+                if (ok) {
+                    doomFrame.onSent(frame)
+                    doomFramesSent++
+                } else {
+                    // Partial frame on the panel: force a full resync next frame.
+                    doomFrame.onFailed()
+                    setStatus("A game frame could not be sent — resyncing.")
+                }
+                updateDoomUi()
+            }
+        }
+        if (!queued) {
+            doomSendBusy.set(false)
+            doomFrame.onFailed()
+        }
+    }
+
+    private fun updateDoomUi() {
+        val game = doomGame
+        val label = when {
+            game == null -> "Start"
+            doomRunning -> "Pause"
+            game.finished -> "Play again"
+            doomFramesSent > 0 -> "Resume"
+            else -> "Start"
+        }
+        doomPlayButtons.forEach { it.text = label }
+        setPadPlayLabel(label, SCREEN_DOOM)
+        val fps = if (doomLastMs > 0) 1000.0 / doomLastMs else 0.0
+        val status = when {
+            game == null -> ""
+            game.finished && game.won -> "Maps cleared ${game.levelCount}/${game.levelCount} · Kills ${game.kills}"
+            game.finished -> "Dead on map ${game.level}/${game.levelCount} · Kills ${game.kills}"
+            else -> "HP ${game.health} · Ammo ${game.ammo} · Demons ${game.enemiesLeft()} · Map ${game.level}/${game.levelCount} · " +
+                "${String.format(Locale.US, "%.1f", fps)} fps · ${doomLastCommands} cmd · ${doomLastMs} ms" +
+                if (doomRunning) "" else " · paused"
+        }
+        doomStatusViews.forEach { it.text = status }
+        setPadStatus(status, SCREEN_DOOM)
     }
 
     /** Short haptic tick for gamepad/joystick feedback; silently does nothing without a vibrator. */
@@ -7213,6 +7586,7 @@ class MainActivity : Activity() {
         private const val SCREEN_GAME_PAD = "sub_game_pad"
         private const val SCREEN_PONG = "sub_pong"
         private const val SCREEN_TETRIS = "sub_tetris"
+        private const val SCREEN_DOOM = "sub_doom"
         private const val SCREEN_SETTINGS = "tab_settings"
 
         /** Tabs by stable id (label, icon name); the id is also the saved-tab key, so inserting a tab never shifts saved positions. */

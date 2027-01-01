@@ -26,8 +26,9 @@ with everything found while scanning the project.
   disk/thumbnail cache, background pre-conversion, colour balancing.
 - Cloud gallery (animations only), music player + MediaStore discovery, phone
   mic/player rhythm (5 level + 5 spectrum scenes), device-mic scenes 1–4.
-- Live games: Snake, Pong, Tetris on the pixel-diff graffiti channel, one
-  eyes-free gamepad that rotates sideways, colour-balancing aware.
+- Live games: Snake, Pong, Tetris, and since v0.9.8 Doom (32×32 raycast FPS)
+  on the pixel-diff graffiti channel, one eyes-free gamepad that rotates
+  sideways, colour-balancing aware.
 - Alarms (slots 0–9, weekday repeats, ring duration, buzzer), 12 device slots
   with remembered thumbnails, demo 32×32 display, self-update via GitHub
   release `version.json`.
@@ -48,7 +49,7 @@ with everything found while scanning the project.
 | Alarms | One form at a time, only last hour/minute persisted; no list/edit of the 10 slots; picture always "last opened"; ring durations fixed to 10/30/60/300/900 s; raw-RGB/text picture types unsupported | `buildAlarms()` (`MainActivity.kt:4832`); `RING_DURATIONS` |
 | Cloud | Animations only (`type=动画`), no `图片` pictures; 24×48 falls back to generic category where the server returns nothing | `CloudGallery.kt:38,46,148`; `TODO.md` §4 |
 | Rhythm | Device mic scenes capped at 1–4 in UI though protocol allows 1–255; scene/visualizer choice not remembered per track | `buildRhythm()` |
-| Games | No high-score/best persistence; only 3 games; game fps unmeasured on device; no benchmark screen | no score prefs; `GAME-RENDERING.md` |
+| Games | No high-score/best persistence; four games (Snake/Pong/Tetris/Doom); game fps unmeasured on device (benchmark tool exists) | no score prefs; `GAME-RENDERING.md` |
 | Integration | No share-to-panel, no Quick Settings tile, no home-screen widget, no app shortcuts, no notification | none in manifest/code; `README.md` Next phases |
 | Multi-device | One remembered address, global prefs for panel size/balance/slots — a second panel would overwrite the first | `last_device_address`, `panel_size`, `slot_items` prefs |
 | i18n/a11y | All UI strings hardcoded in Kotlin; no `strings.xml`, no RTL, sparse content descriptions; portrait-locked except gamepad | `res/values` has only colours/styles |
@@ -121,7 +122,7 @@ fully verified)._
       during games; add a hidden/diagnostics benchmark (1-pixel toggle ops/s,
       3-group frame fps) so `GAME-RENDERING.md` checklist items 1, 2 and 5 can
       be filled in for a real phone.
-      - Done: HIGH requested when Snake/Pong/Tetris start, BALANCED restored on
+      - Done: HIGH requested when Snake/Pong/Tetris/Doom start, BALANCED restored on
         stop/game over; Maintenance → “BLE benchmark” measures 40 acked writes
         and 3-group frames at balanced vs HIGH, reports ops/s, ms/write and fps,
         and restores the game priority. It draws three test pixels that stay on
@@ -167,7 +168,7 @@ fully verified)._
       where cheap.
       - Done: `GameDiffTest`, `ImageConverterTest`, `TextRendererTest`,
         `CloudGalleryTest` (+ display-time header assertions in `ProtocolTest`);
-        extracted `LiveFrameState` (used by all three games), `ImageConverter.
+        extracted `LiveFrameState` (used by all four games), `ImageConverter.
         placement`/`rgbBytes`, `TextRenderer.packCell`/`separator`, and made
         `CloudGallery` signing/encoding helpers `internal` for tests.
       - `build`/`lint` still only run in CI; local verification used `kotlinc`
@@ -265,6 +266,11 @@ with a chosen interval in one flow.
 
 ## v0.13.0 — Games & Rhythm expansion
 
+- [x] **Doom-style raycast FPS (L)** — delivered early as v0.9.8: pure-Kotlin
+      `DoomGame` with 3 hand-authored 16×16 maps, hitscan shooting, demon LOS
+      and melee AI, health/ammo pickups, locked exits, 10-colour palette,
+      universal-gamepad controls (stick moves/turns, Fire action button) and
+      JVM unit tests. Phone fps still to measure with the benchmark.
 - [ ] **More live games (M each)** — candidates from `GAME-RENDERING.md` sized
       to the command budget: Breakout, Tron, Space Invaders, 2048 (turn-based),
       Minesweeper/Sokoban; pick 2–3 with the palette budget in mind.

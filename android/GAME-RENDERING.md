@@ -7,7 +7,8 @@ library; the same commands exist here in `Protocol.graffitiCommands` and
 
 ## TL;DR
 
-- Live games are possible and proven (Pong, Snake, Tetris ran on the panel).
+- Live games are possible and proven (Pong, Snake and Tetris ran on the panel;
+  a Doom-style raycaster ships in v0.9.8 on the same channel).
 - The live channel is the **graffiti pixel command**: one colour per command,
   up to 255 pixels, write-with-response.
 - The frame rate ceiling is the BLE write round trip, not the app:
@@ -97,7 +98,7 @@ phone**: run a 1-pixel toggle benchmark with `writePacket` and count/sec,
 and A/B `BluetoothGatt.requestConnectionPriority(CONNECTION_PRIORITY_HIGH)`
 before trusting the 30 ms figure.
 
-**Android implementation (v0.9.5):** Snake, Pong and Tetris now request
+**Android implementation (v0.9.5):** Snake, Pong, Tetris and Doom request
 `CONNECTION_PRIORITY_HIGH` while a game is running and restore
 `CONNECTION_PRIORITY_BALANCED` when it stops. For measurements, Settings →
 Maintenance → Diagnostics has a **BLE benchmark** button: it runs 40 acked
@@ -148,6 +149,16 @@ stepped physics per rendered frame. All felt playable at ≤11 fps.
   with a grey border, grey ghost piece, next-piece preview at 1 px/cell
   top-right. Wide-brick cells are the price of fitting 10:20 in a square;
   the alternative is 1×1 px cells (10×20 px board, square but tiny).
+- **Doom (v0.9.8):** 32×32 raycast FPS with three 16×16 hand-authored maps.
+  The renderer uses a fixed 10-colour palette (black, dark-blue ceiling,
+  brown floor, two grey-blue wall shades, white crosshair, red demons/damage,
+  green health, yellow ammo/muzzle, cyan exit) and renders on player actions;
+  the 220 ms AI tick only sends when a demon moves or attacks. Ceiling, floor,
+  HUD and gun are static between turns, so a turn/move diffs to ~1–6 colour
+  groups (unit-tested at ≤6 on the opening view) and a normal tick to 1–2
+  groups. Maps use `#` walls, `P` spawn, `E` demons, `H` health, `A` ammo and
+  `X` exit; the exit stays locked until every demon on the map is dead.
+  Gamepad: stick moves/turns (hold repeats), Fire action button shoots.
 
 Good fits for the frame budget: Tron (two trails, 2 colours), Space
 Invaders (swarm steps on a timer), Breakout, Sokoban/Minesweeper/2048 and
